@@ -1,8 +1,30 @@
 import { Hono } from 'hono'
 import { DEFAULT_CATEGORY_COLOR, categoryColor } from './src/lib/category-color'
+import {
+  clearLoginFailures,
+  clearSessionCookie,
+  clientIp,
+  createSession,
+  destroySession,
+  hashPassword,
+  isSameOrigin,
+  isValidEmail,
+  normalizeEmail,
+  rateLimitKey,
+  rateLimitStatus,
+  readSessionToken,
+  recordLoginFailure,
+  requiresOriginCheck,
+  resolveSession,
+  setSessionCookie,
+  validatePassword,
+  verifyAgainstDummyHash,
+  verifyPassword,
+  type SessionUser,
+} from './src/lib/auth'
 import { prisma } from './src/lib/db'
 
-const app = new Hono()
+const app = new Hono<{ Variables: { userId: string; user: SessionUser } }>()
 
 const DEFAULT_CATEGORIES = [
   { name: 'Food & Dining', color: '#f97316', emoji: '🍔' },
@@ -40,29 +62,35 @@ const DEMO_EXPENSES = [
   { desc: 'Flight booking', amount: 289.4, category: 'Travel', daysAgo: 52 },
 ]
 
-async function ensureCategories() {
-  const count = await prisma.category.count()
+async function ensureCategories(userId: string): Promise<boolean> {
+  const count = await prisma.category.count({ where: { userId } })
   if (count > 0) return false
   await prisma.category.createMany({
-    data: DEFAULT_CATEGORIES.map((c, i) => ({ ...c, sortOrder: i })),
+    data: DEFAULT_CATEGORIES.map((category, index) => ({ ...category, sortOrder: index, userId })),
   })
   return true
 }
 
-async function seedDemoData() {
-  const categories = await prisma.category.findMany()
-  const byName = new Map(categories.map((c) => [c.name, c]))
+async function seedDemoData(userId: string) {
+  const categories = await prisma.category.findMany({ where: { userId } })
+  if (categories.length === 0) {
+    await ensureCategories(userId)
+    categories.push(...(await prisma.category.findMany({ where: { userId } })))
+  }
+  const byName = new Map(categories.map((category) => [category.name, category]))
+  const fallback = categories[0]!
   const now = new Date()
-  const rows = DEMO_EXPENSES.map((d) => {
+  const rows = DEMO_EXPENSES.map((demo) => {
     const date = new Date(now)
-    date.setDate(date.getDate() - d.daysAgo)
+    date.setDate(date.getDate() - demo.daysAgo)
     date.setHours(12, 0, 0, 0)
     return {
-      amount: d.amount,
-      description: d.desc,
-      note: d.note ?? null,
+      amount: demo.amount,
+      description: demo.desc,
+      note: demo.note ?? null,
       date,
-      categoryId: byName.get(d.category)!.id,
+      categoryId: (byName.get(demo.category) ?? fallback).id,
+      userId,
     }
   })
   await prisma.expense.createMany({ data: rows })
@@ -76,8 +104,8 @@ function parseDate(value: string | undefined, endOfDay = false) {
   return d
 }
 
-function buildWhere(query: Record<string, string>) {
-  const where: Record<string, unknown> = {}
+function buildWhere(userId: string, query: Record<string, string>) {
+  const where: Record<string, unknown> = { userId }
   if (query.categoryId) where.categoryId = query.categoryId
   const from = parseDate(query.from)
   const to = parseDate(query.to, true)
@@ -109,30 +137,122 @@ const serializeExpense = (e: any) => ({
   createdAt: e.createdAt instanceof Date ? e.createdAt.toISOString() : e.createdAt,
 })
 
-app.get('/tracker/bootstrap', async (c) => {
-  const created = await ensureCategories()
-  let seededDemo = false
-  if (created) {
-    await seedDemoData()
-    seededDemo = true
+const serializeCategory = (c: any) => ({
+  id: c.id,
+  name: c.name,
+  color: c.color,
+  emoji: c.emoji,
+  sortOrder: c.sortOrder,
+})
+
+const serializeUser = (user: SessionUser) => ({ id: user.id, email: user.email, name: user.name })
+
+// Cross-origin guard for every mutating request served by this app.
+app.use('*', async (c, next) => {
+  if (requiresOriginCheck(c.req.method) && !isSameOrigin(c)) {
+    return c.json({ error: 'Cross-origin request rejected.' }, 403)
   }
-  const [categories, expenses] = await Promise.all([
-    prisma.category.findMany({ orderBy: { sortOrder: 'asc' } }),
+  await next()
+})
+
+app.post('/auth/signup', async (c) => {
+  const body = await c.req.json().catch(() => null)
+  if (!body) return c.json({ error: 'Invalid JSON body' }, 400)
+
+  const email = normalizeEmail(body.email)
+  const password = String(body.password ?? '')
+  const name = body.name ? String(body.name).trim() : null
+
+  if (!isValidEmail(email)) return c.json({ error: 'Enter a valid email address.' }, 400)
+  const passwordError = validatePassword(password)
+  if (passwordError) return c.json({ error: passwordError }, 400)
+
+  const existing = await prisma.user.findUnique({ where: { email } })
+  if (existing) return c.json({ error: 'An account with this email already exists.' }, 409)
+
+  const user = await prisma.user.create({
+    data: { email, name, passwordHash: await hashPassword(password) },
+  })
+  await ensureCategories(user.id)
+  setSessionCookie(c, await createSession(user.id))
+
+  return c.json({ user: serializeUser(user) }, 201)
+})
+
+app.post('/auth/login', async (c) => {
+  const body = await c.req.json().catch(() => null)
+  if (!body) return c.json({ error: 'Invalid JSON body' }, 400)
+
+  const email = normalizeEmail(body.email)
+  const password = String(body.password ?? '')
+  if (!email || !password) return c.json({ error: 'Email and password are required.' }, 400)
+
+  const key = rateLimitKey(clientIp(c), email)
+  const limit = rateLimitStatus(key)
+  if (limit.blocked) {
+    return c.json(
+      { error: `Too many sign-in attempts. Try again in ${limit.retryAfter} seconds.` },
+      429,
+      { 'Retry-After': String(limit.retryAfter) },
+    )
+  }
+
+  const user = await prisma.user.findUnique({ where: { email } })
+  const valid = user ? await verifyPassword(password, user.passwordHash) : await verifyAgainstDummyHash(password)
+
+  if (!user || !valid) {
+    recordLoginFailure(key)
+    return c.json({ error: 'Email or password is incorrect.' }, 401)
+  }
+
+  clearLoginFailures(key)
+  setSessionCookie(c, await createSession(user.id))
+  return c.json({ user: serializeUser(user) })
+})
+
+app.post('/auth/logout', async (c) => {
+  await destroySession(readSessionToken(c))
+  clearSessionCookie(c)
+  return c.json({ ok: true })
+})
+
+app.get('/auth/session', async (c) => {
+  const session = await resolveSession(readSessionToken(c))
+  if (!session) return c.json({ error: 'Not signed in.' }, 401)
+  return c.json({ user: serializeUser(session.user) })
+})
+
+app.use('/tracker/*', async (c, next) => {
+  const session = await resolveSession(readSessionToken(c))
+  if (!session) return c.json({ error: 'Authentication required.' }, 401)
+  c.set('userId', session.user.id)
+  c.set('user', session.user)
+  await next()
+})
+
+app.get('/tracker/bootstrap', async (c) => {
+  const userId = c.get('userId')
+  await ensureCategories(userId)
+  const [categories, expenses, legacyExpenseCount] = await Promise.all([
+    prisma.category.findMany({ where: { userId }, orderBy: { sortOrder: 'asc' } }),
     prisma.expense.findMany({
+      where: { userId },
       include: { category: true },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
     }),
+    prisma.expense.count({ where: { userId: null } }),
   ])
   return c.json({
-    categories,
+    categories: categories.map(serializeCategory),
     expenses: expenses.map(serializeExpense),
-    seededDemo,
+    legacyExpenseCount,
   })
 })
 
 app.get('/tracker/expenses', async (c) => {
+  const userId = c.get('userId')
   const query = c.req.query()
-  const where = buildWhere(query)
+  const where = buildWhere(userId, query)
   const limit = Math.min(Number(query.limit) || 500, 1000)
   const offset = Number(query.offset) || 0
   const [expenses, total] = await Promise.all([
@@ -149,6 +269,7 @@ app.get('/tracker/expenses', async (c) => {
 })
 
 app.post('/tracker/expenses', async (c) => {
+  const userId = c.get('userId')
   const body = await c.req.json().catch(() => null)
   if (!body) return c.json({ error: 'Invalid JSON body' }, 400)
   const amount = Number(body.amount)
@@ -161,7 +282,7 @@ app.post('/tracker/expenses', async (c) => {
   if (!categoryId) return c.json({ error: 'Category is required' }, 400)
   if (Number.isNaN(date.getTime())) return c.json({ error: 'Invalid date' }, 400)
 
-  const category = await prisma.category.findUnique({ where: { id: categoryId } })
+  const category = await prisma.category.findFirst({ where: { id: categoryId, userId } })
   if (!category) return c.json({ error: 'Category not found' }, 404)
 
   const created = await prisma.expense.create({
@@ -171,6 +292,7 @@ app.post('/tracker/expenses', async (c) => {
       note: body.note ? String(body.note).trim() : null,
       date,
       categoryId,
+      userId,
     },
     include: { category: true },
   })
@@ -178,10 +300,11 @@ app.post('/tracker/expenses', async (c) => {
 })
 
 app.patch('/tracker/expenses/:id', async (c) => {
+  const userId = c.get('userId')
   const id = c.req.param('id')
   const body = await c.req.json().catch(() => null)
   if (!body) return c.json({ error: 'Invalid JSON body' }, 400)
-  const existing = await prisma.expense.findUnique({ where: { id } })
+  const existing = await prisma.expense.findFirst({ where: { id, userId } })
   if (!existing) return c.json({ error: 'Expense not found' }, 404)
 
   const data: Record<string, unknown> = {}
@@ -196,7 +319,7 @@ app.patch('/tracker/expenses/:id', async (c) => {
     data.description = description
   }
   if (body.categoryId !== undefined) {
-    const category = await prisma.category.findUnique({ where: { id: String(body.categoryId) } })
+    const category = await prisma.category.findFirst({ where: { id: String(body.categoryId), userId } })
     if (!category) return c.json({ error: 'Category not found' }, 404)
     data.categoryId = category.id
   }
@@ -212,16 +335,18 @@ app.patch('/tracker/expenses/:id', async (c) => {
 })
 
 app.delete('/tracker/expenses/:id', async (c) => {
+  const userId = c.get('userId')
   const id = c.req.param('id')
-  const existing = await prisma.expense.findUnique({ where: { id } })
+  const existing = await prisma.expense.findFirst({ where: { id, userId } })
   if (!existing) return c.json({ error: 'Expense not found' }, 404)
   await prisma.expense.delete({ where: { id } })
   return c.json({ ok: true })
 })
 
 app.get('/tracker/stats', async (c) => {
+  const userId = c.get('userId')
   const query = c.req.query()
-  const where = buildWhere(query)
+  const where = buildWhere(userId, query)
   const expenses = await prisma.expense.findMany({
     where,
     include: { category: true },
@@ -305,56 +430,128 @@ app.get('/tracker/stats', async (c) => {
 })
 
 app.get('/tracker/categories', async (c) => {
-  await ensureCategories()
-  const categories = await prisma.category.findMany({ orderBy: { sortOrder: 'asc' } })
-  return c.json({ categories })
+  const userId = c.get('userId')
+  await ensureCategories(userId)
+  const categories = await prisma.category.findMany({ where: { userId }, orderBy: { sortOrder: 'asc' } })
+  return c.json({ categories: categories.map(serializeCategory) })
 })
 
 app.post('/tracker/categories', async (c) => {
+  const userId = c.get('userId')
   const body = await c.req.json().catch(() => null)
   if (!body) return c.json({ error: 'Invalid JSON body' }, 400)
   const name = String(body.name ?? '').trim()
   if (!name) return c.json({ error: 'Name is required' }, 400)
-  const existing = await prisma.category.findUnique({ where: { name } })
+  const existing = await prisma.category.findFirst({ where: { userId, name } })
   if (existing) return c.json({ error: 'Category already exists' }, 409)
-  const max = await prisma.category.aggregate({ _max: { sortOrder: true } })
+  const max = await prisma.category.aggregate({ where: { userId }, _max: { sortOrder: true } })
   const created = await prisma.category.create({
     data: {
       name,
       color: body.color ? String(body.color) : '#6366f1',
       emoji: body.emoji ? String(body.emoji) : '💸',
       sortOrder: (max._max.sortOrder ?? 0) + 1,
+      userId,
     },
   })
-  return c.json({ category: created }, 201)
+  return c.json({ category: serializeCategory(created) }, 201)
 })
 
 app.delete('/tracker/categories/:id', async (c) => {
+  const userId = c.get('userId')
   const id = c.req.param('id')
-  const used = await prisma.expense.count({ where: { categoryId: id } })
+  const category = await prisma.category.findFirst({ where: { id, userId } })
+  if (!category) return c.json({ error: 'Category not found' }, 404)
+  const used = await prisma.expense.count({ where: { categoryId: id, userId } })
   if (used > 0) return c.json({ error: `Category is used by ${used} expense(s)` }, 409)
-  await prisma.category.delete({ where: { id } }).catch(() => null)
+  await prisma.category.delete({ where: { id } })
   return c.json({ ok: true })
 })
 
 app.post('/tracker/data/reset', async (c) => {
+  const userId = c.get('userId')
   const body = await c.req.json().catch(() => ({}))
-  await prisma.expense.deleteMany({})
+  await prisma.expense.deleteMany({ where: { userId } })
   if (body?.mode === 'all') {
-    await prisma.category.deleteMany({})
-    await ensureCategories()
+    await prisma.category.deleteMany({ where: { userId } })
+    await ensureCategories(userId)
   }
   return c.json({ ok: true })
 })
 
 app.post('/tracker/data/demo', async (c) => {
-  await ensureCategories()
-  await seedDemoData()
+  const userId = c.get('userId')
+  await seedDemoData(userId)
   const expenses = await prisma.expense.findMany({
+    where: { userId },
     include: { category: true },
     orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
   })
   return c.json({ expenses: expenses.map(serializeExpense) })
+})
+
+/**
+ * One-time adoption of rows that predate accounts. Rows with `userId = null`
+ * are invisible until someone explicitly claims them; the conditional
+ * `updateMany` makes sure only the first claimant wins.
+ */
+app.post('/tracker/data/adopt', async (c) => {
+  const userId = c.get('userId')
+  const legacy = await prisma.expense.findMany({
+    where: { userId: null },
+    select: { id: true, categoryId: true },
+  })
+  if (legacy.length === 0) return c.json({ adopted: 0 })
+
+  const legacyCategoryIds = [...new Set(legacy.map((expense) => expense.categoryId))]
+  const [legacyCategories, mine] = await Promise.all([
+    prisma.category.findMany({ where: { id: { in: legacyCategoryIds } } }),
+    prisma.category.findMany({ where: { userId } }),
+  ])
+  const mineByName = new Map(mine.map((category) => [category.name, category.id]))
+  let adopted = 0
+
+  await prisma.$transaction(async (tx) => {
+    const target = new Map<string, string>()
+    for (const category of legacyCategories) {
+      const existing = mineByName.get(category.name)
+      if (existing) {
+        target.set(category.id, existing)
+        continue
+      }
+      const claimed = await tx.category.updateMany({
+        where: { id: category.id, userId: null },
+        data: { userId },
+      })
+      if (claimed.count === 1) {
+        target.set(category.id, category.id)
+        mineByName.set(category.name, category.id)
+        continue
+      }
+      const copy = await tx.category.create({
+        data: {
+          name: category.name,
+          color: category.color,
+          emoji: category.emoji,
+          sortOrder: category.sortOrder,
+          userId,
+        },
+      })
+      target.set(category.id, copy.id)
+      mineByName.set(category.name, copy.id)
+    }
+
+    for (const expense of legacy) {
+      const categoryId = target.get(expense.categoryId) ?? expense.categoryId
+      const claimed = await tx.expense.updateMany({
+        where: { id: expense.id, userId: null },
+        data: { userId, categoryId },
+      })
+      adopted += claimed.count
+    }
+  })
+
+  return c.json({ adopted })
 })
 
 export default app

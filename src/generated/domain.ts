@@ -14,6 +14,11 @@ import {
   createUser,
   updateUser,
   deleteUser,
+  getSessionList,
+  getSessionById,
+  createSession,
+  updateSession,
+  deleteSession,
   getCategoryList,
   getCategoryById,
   createCategory,
@@ -30,6 +35,9 @@ import type {
   UserType,
   UserCreateInput,
   UserUpdateInput,
+  SessionType,
+  SessionCreateInput,
+  SessionUpdateInput,
   CategoryType,
   CategoryCreateInput,
   CategoryUpdateInput,
@@ -221,6 +229,217 @@ export class UserStore {
 
     try {
       await deleteUser({ data: { id, userId } })
+
+      runInAction(() => {
+        this.pendingDeletes.delete(key)
+      })
+    } catch (e) {
+      runInAction(() => {
+        // Rollback
+        this.items.set(key, existing)
+        this.pendingDeletes.delete(key)
+        this.error = e instanceof Error ? e.message : 'Failed to delete'
+      })
+      throw e
+    }
+  }
+
+  /** Clear error state */
+  clearError() {
+    this.error = null
+  }
+
+  /** Clear all data */
+  clear() {
+    this.items.clear()
+    this.error = null
+    this.isLoading = false
+  }
+}
+
+// ============================================================================
+// Session Store
+// ============================================================================
+
+export class SessionStore {
+  /** Keyed by `String(id)` so a numeric id and its URL form find the same item. */
+  items: Map<string, SessionType> = new Map()
+  isLoading = false
+  error: string | null = null
+
+  // Track pending operations for optimistic updates
+  private pendingDeletes = new Set<string>()
+  private pendingUpdates = new Set<string>()
+
+  constructor() {
+    makeAutoObservable<this, 'pendingDeletes' | 'pendingUpdates'>(this, {
+      pendingDeletes: false,
+      pendingUpdates: false,
+    })
+  }
+
+  // === Getters ===
+
+  /** Get all items as array */
+  get all(): SessionType[] {
+    return Array.from(this.items.values())
+  }
+
+  /** Get item by ID */
+  get(id: string | string): SessionType | undefined {
+    return this.items.get(String(id))
+  }
+
+  /** Check if item has pending operation */
+  isPending(id: string | string): boolean {
+    return this.pendingDeletes.has(String(id)) || this.pendingUpdates.has(String(id))
+  }
+
+  // === Actions ===
+
+  /** Load all items from server */
+  async loadAll(userId?: string, where?: Record<string, unknown>) {
+    runInAction(() => {
+      this.isLoading = true
+      this.error = null
+    })
+
+    try {
+      const items = await getSessionList({ data: { userId, where } })
+
+      runInAction(() => {
+        this.items.clear()
+        for (const item of items) {
+          this.items.set(String(item.id), item)
+        }
+        this.isLoading = false
+      })
+    } catch (e) {
+      runInAction(() => {
+        this.error = e instanceof Error ? e.message : 'Failed to load'
+        this.isLoading = false
+      })
+      throw e
+    }
+  }
+
+  /** Load single item by ID */
+  async loadById(id: string, userId?: string) {
+    try {
+      const item = await getSessionById({ data: { id, userId } })
+
+      runInAction(() => {
+        this.items.set(String(item.id), item)
+      })
+
+      return item
+    } catch (e) {
+      runInAction(() => {
+        this.error = e instanceof Error ? e.message : 'Failed to load'
+      })
+      throw e
+    }
+  }
+
+  /** Create new item with optimistic update */
+  async create(input: SessionCreateInput, userId?: string) {
+    // Create optimistic item
+    const tempId = `temp-${crypto.randomUUID()}`
+    const optimisticItem: SessionType = {
+      ...input,
+      id: tempId,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as unknown as SessionType
+
+    // Add optimistically
+    runInAction(() => {
+      this.items.set(tempId, optimisticItem)
+    })
+
+    try {
+      const item = await createSession({ data: { input, userId } })
+
+      runInAction(() => {
+        // Remove temp, add real
+        this.items.delete(tempId)
+        this.items.set(String(item.id), item)
+      })
+
+      return item
+    } catch (e) {
+      runInAction(() => {
+        // Rollback
+        this.items.delete(tempId)
+        this.error = e instanceof Error ? e.message : 'Failed to create'
+      })
+      throw e
+    }
+  }
+
+  /** Update item with optimistic update */
+  async update(id: string, input: SessionUpdateInput, userId?: string) {
+    // Validate id to prevent undefined from reaching the API
+    if (!id || typeof id !== 'string') {
+      console.error('[SessionStore] update called with invalid id:', id)
+      return
+    }
+    const key = String(id)
+    const existing = this.items.get(key)
+    if (!existing || this.pendingUpdates.has(key)) return
+
+    const previousState = { ...existing }
+    this.pendingUpdates.add(key)
+
+    // Optimistically update
+    runInAction(() => {
+      this.items.set(key, {
+        ...existing,
+        ...input,
+        updatedAt: new Date(),
+      } as SessionType)
+    })
+
+    try {
+      const item = await updateSession({ data: { id, input, userId } })
+
+      runInAction(() => {
+        this.items.set(key, item)
+        this.pendingUpdates.delete(key)
+      })
+
+      return item
+    } catch (e) {
+      runInAction(() => {
+        // Rollback
+        this.items.set(key, previousState)
+        this.pendingUpdates.delete(key)
+        this.error = e instanceof Error ? e.message : 'Failed to update'
+      })
+      throw e
+    }
+  }
+
+  /** Delete item with optimistic update */
+  async delete(id: string, userId?: string) {
+    // Validate id to prevent undefined from reaching the API
+    if (!id || typeof id !== 'string') {
+      console.error('[SessionStore] delete called with invalid id:', id)
+      return
+    }
+    const key = String(id)
+    const existing = this.items.get(key)
+    if (!existing || this.pendingDeletes.has(key)) return
+
+    this.pendingDeletes.add(key)
+
+    // Optimistically remove
+    runInAction(() => {
+      this.items.delete(key)
+    })
+
+    try {
+      await deleteSession({ data: { id, userId } })
 
       runInAction(() => {
         this.pendingDeletes.delete(key)
@@ -677,11 +896,13 @@ export class ExpenseStore {
 
 export class RootStore {
   user: UserStore
+  session: SessionStore
   category: CategoryStore
   expense: ExpenseStore
 
   constructor() {
     this.user = new UserStore()
+    this.session = new SessionStore()
     this.category = new CategoryStore()
     this.expense = new ExpenseStore()
     makeAutoObservable(this)
@@ -690,6 +911,7 @@ export class RootStore {
   /** Clear all stores */
   clearAll() {
     this.user.clear()
+    this.session.clear()
     this.category.clear()
     this.expense.clear()
   }

@@ -52,6 +52,7 @@ export const AnyNull = runtime.AnyNull
 
 export const ModelName = {
   User: 'User',
+  Session: 'Session',
   Category: 'Category',
   Expense: 'Expense'
 } as const
@@ -73,11 +74,22 @@ export const UserScalarFieldEnum = {
   id: 'id',
   email: 'email',
   name: 'name',
+  passwordHash: 'passwordHash',
   createdAt: 'createdAt',
   updatedAt: 'updatedAt'
 } as const
 
 export type UserScalarFieldEnum = (typeof UserScalarFieldEnum)[keyof typeof UserScalarFieldEnum]
+
+
+export const SessionScalarFieldEnum = {
+  id: 'id',
+  userId: 'userId',
+  expiresAt: 'expiresAt',
+  createdAt: 'createdAt'
+} as const
+
+export type SessionScalarFieldEnum = (typeof SessionScalarFieldEnum)[keyof typeof SessionScalarFieldEnum]
 
 
 export const CategoryScalarFieldEnum = {
@@ -86,6 +98,7 @@ export const CategoryScalarFieldEnum = {
   color: 'color',
   emoji: 'emoji',
   sortOrder: 'sortOrder',
+  userId: 'userId',
   createdAt: 'createdAt'
 } as const
 
@@ -99,6 +112,7 @@ export const ExpenseScalarFieldEnum = {
   note: 'note',
   date: 'date',
   categoryId: 'categoryId',
+  userId: 'userId',
   createdAt: 'createdAt',
   updatedAt: 'updatedAt'
 } as const

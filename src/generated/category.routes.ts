@@ -113,9 +113,9 @@ function hookErrorStatus(error: { code?: string; status?: number } | undefined):
 
 // Field allowlists derived from the Prisma schema at code-gen time. Used
 // by `pickWritableFields` to keep the create/update payload Prisma-safe.
-const WRITABLE_SCALAR_FIELDS = ["name", "color", "emoji", "sortOrder", "createdAt"] as const
-const RELATION_FIELDS = ["expenses"] as const
-const MODEL_FIELDS: readonly string[] = ["id", "name", "color", "emoji", "sortOrder", "createdAt", "expenses"]
+const WRITABLE_SCALAR_FIELDS = ["name", "color", "emoji", "sortOrder", "userId", "createdAt"] as const
+const RELATION_FIELDS = ["user", "expenses"] as const
+const MODEL_FIELDS: readonly string[] = ["id", "name", "color", "emoji", "sortOrder", "userId", "user", "createdAt", "expenses"]
 
 type WritableFieldKind =
   | "string" | "date" | "int" | "float" | "bigint" | "boolean"
@@ -131,6 +131,7 @@ const WRITABLE_FIELD_SPECS: Record<string, WritableFieldSpec> = {
   "color": { kind: "string" },
   "emoji": { kind: "string" },
   "sortOrder": { kind: "int" },
+  "userId": { kind: "string" },
   "createdAt": { kind: "date" },
 }
 

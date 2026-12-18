@@ -12,6 +12,9 @@ import type {
   UserType,
   UserCreateInput,
   UserUpdateInput,
+  SessionType,
+  SessionCreateInput,
+  SessionUpdateInput,
   CategoryType,
   CategoryCreateInput,
   CategoryUpdateInput,
@@ -115,6 +118,97 @@ export async function deleteUser(args: { data: { id: string; userId?: string } }
   if (!response.ok) {
     const err = await response.json().catch(() => ({ error: { message: response.statusText } }))
     throw new Error(err.error?.message || 'Failed to delete User')
+  }
+  return { success: true }
+}
+
+// ============================================================================
+// Session Client Functions
+// ============================================================================
+
+/**
+ * List all Session records
+ */
+export async function getSessionList(args: { data: { userId?: string; where?: Record<string, unknown> } }): Promise<SessionType[]> {
+  const params = new URLSearchParams()
+  if (args.data.userId) params.set('userId', args.data.userId)
+  if (args.data.where) {
+    for (const [key, value] of Object.entries(args.data.where)) {
+      if (value !== undefined && value !== null) params.set(key, String(value))
+    }
+  }
+  const qs = params.toString()
+  const url = `${getApiBase()}/api/sessions${qs ? `?${qs}` : ''}`
+  const response = await fetch(url)
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ error: { message: response.statusText } }))
+    throw new Error(err.error?.message || 'Failed to list Session')
+  }
+  const json = await response.json()
+  return (json.items || []) as SessionType[]
+}
+
+/**
+ * Get a single Session by ID
+ */
+export async function getSessionById(args: { data: { id: string; userId?: string } }): Promise<SessionType> {
+  const url = `${getApiBase()}/api/sessions/${args.data.id}`
+  const response = await fetch(url)
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ error: { message: response.statusText } }))
+    throw new Error(err.error?.message || 'Session not found')
+  }
+  const json = await response.json()
+  return json.data as SessionType
+}
+
+/**
+ * Create a new Session
+ */
+export async function createSession(args: { data: { input: SessionCreateInput; userId?: string } }): Promise<SessionType> {
+  const url = `${getApiBase()}/api/sessions`
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(args.data.input),
+  })
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ error: { message: response.statusText } }))
+    throw new Error(err.error?.message || 'Failed to create Session')
+  }
+  const json = await response.json()
+  return json.data as SessionType
+}
+
+/**
+ * Update an existing Session
+ */
+export async function updateSession(args: { data: { id: string; input: SessionUpdateInput; userId?: string } }): Promise<SessionType> {
+  const url = `${getApiBase()}/api/sessions/${args.data.id}`
+  const response = await fetch(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(args.data.input),
+  })
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ error: { message: response.statusText } }))
+    throw new Error(err.error?.message || 'Failed to update Session')
+  }
+  const json = await response.json()
+  return json.data as SessionType
+}
+
+/**
+ * Delete a Session
+ */
+export async function deleteSession(args: { data: { id: string; userId?: string } }): Promise<{ success: boolean }> {
+  const url = `${getApiBase()}/api/sessions/${args.data.id}`
+  const response = await fetch(url, {
+    method: 'DELETE',
+  })
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ error: { message: response.statusText } }))
+    throw new Error(err.error?.message || 'Failed to delete Session')
   }
   return { success: true }
 }

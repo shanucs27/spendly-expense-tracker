@@ -11,24 +11,43 @@ datasource db {
 // SHOGO:CUSTOM-END
 
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  name      String?
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id           String     @id @default(cuid())
+  email        String     @unique
+  name         String?
+  passwordHash String     @map("password_hash")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+  sessions     Session[]
+  categories   Category[]
+  expenses     Expense[]
 
   @@map("users")
 }
 
+model Session {
+  id        String   @id
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("sessions")
+}
+
 model Category {
   id        String    @id @default(cuid())
-  name      String    @unique
+  name      String
   color     String    @default("#6366f1")
   emoji     String    @default("💸")
   sortOrder Int       @default(0)
+  userId    String?   @map("user_id")
+  user      User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime  @default(now()) @map("created_at")
   expenses  Expense[]
 
+  @@unique([userId, name])
+  @@index([userId])
   @@map("categories")
 }
 
@@ -40,10 +59,13 @@ model Expense {
   date        DateTime @default(now())
   categoryId  String   @map("category_id")
   category    Category @relation(fields: [categoryId], references: [id])
+  userId      String?  @map("user_id")
+  user        User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   @@index([date])
   @@index([categoryId])
+  @@index([userId])
   @@map("expenses")
 }

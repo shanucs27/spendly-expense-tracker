@@ -15,8 +15,16 @@ export interface UserType {
   id: string
   email: string
   name?: string
+  passwordHash: string
   createdAt: Date
   updatedAt: Date
+}
+
+export interface SessionType {
+  id: string
+  userId: string
+  expiresAt: Date
+  createdAt: Date
 }
 
 export interface CategoryType {
@@ -25,6 +33,7 @@ export interface CategoryType {
   color: string
   emoji: string
   sortOrder: number
+  userId?: string
   createdAt: Date
 }
 
@@ -35,6 +44,7 @@ export interface ExpenseType {
   note?: string
   date: Date
   categoryId: string
+  userId?: string
   createdAt: Date
   updatedAt: Date
 }
@@ -46,11 +56,24 @@ export interface ExpenseType {
 export interface UserCreateInput {
   email: string
   name?: string
+  passwordHash: string
 }
 
 export interface UserUpdateInput {
   email?: string
   name?: string
+  passwordHash?: string
+}
+
+export interface SessionCreateInput {
+  id: string
+  userId: string
+  expiresAt: Date
+}
+
+export interface SessionUpdateInput {
+  userId?: string
+  expiresAt?: Date
 }
 
 export interface CategoryCreateInput {
@@ -58,6 +81,7 @@ export interface CategoryCreateInput {
   color?: string
   emoji?: string
   sortOrder?: number
+  userId?: string
 }
 
 export interface CategoryUpdateInput {
@@ -65,6 +89,7 @@ export interface CategoryUpdateInput {
   color?: string
   emoji?: string
   sortOrder?: number
+  userId?: string
 }
 
 export interface ExpenseCreateInput {
@@ -73,6 +98,7 @@ export interface ExpenseCreateInput {
   note?: string
   date?: Date
   categoryId: string
+  userId?: string
 }
 
 export interface ExpenseUpdateInput {
@@ -81,6 +107,7 @@ export interface ExpenseUpdateInput {
   note?: string
   date?: Date
   categoryId?: string
+  userId?: string
 }
 
 // ============================================================================
@@ -121,6 +148,7 @@ export interface ModelHooks<TCreate, TUpdate, TModel, TId = string> {
 
 export interface ServerFunctionHooks {
   User?: ModelHooks<UserCreateInput, UserUpdateInput, UserType, string>
+  Session?: ModelHooks<SessionCreateInput, SessionUpdateInput, SessionType, string>
   Category?: ModelHooks<CategoryCreateInput, CategoryUpdateInput, CategoryType, string>
   Expense?: ModelHooks<ExpenseCreateInput, ExpenseUpdateInput, ExpenseType, string>
 }
