@@ -1,6 +1,7 @@
 import { Pencil, Receipt, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { categoryColor, categoryTint } from '@/lib/category-color'
 import { formatCurrency, formatDate, type Expense } from '@/lib/tracker'
 
 interface ExpenseListProps {
@@ -69,7 +70,7 @@ export function ExpenseList({
           <ul className="divide-y divide-border/70">
             {expenses.map((expense) => {
               const category = expense.category
-              const color = category?.color ?? '#64748b'
+              const color = categoryColor(category?.color)
               return (
                 <li
                   key={expense.id}
@@ -77,15 +78,24 @@ export function ExpenseList({
                 >
                   <span
                     className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm"
-                    style={{ backgroundColor: `${color}1f` }}
+                    style={{ backgroundColor: categoryTint(color) }}
                     aria-hidden
                   >
                     {category?.emoji ?? '💸'}
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium">{expense.description}</p>
+                    <span
+                      className="mt-1 inline-flex max-w-full min-w-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      style={{ backgroundColor: categoryTint(color), color }}
+                    >
+                      <span className="shrink-0" aria-hidden>
+                        {category?.emoji ?? '💸'}
+                      </span>
+                      <span className="min-w-0 truncate">{category?.name ?? 'Uncategorized'}</span>
+                    </span>
                     <p className="truncate text-xs text-muted-foreground">
-                      {category?.name ?? 'Uncategorized'} · {formatDate(expense.date)}
+                      {formatDate(expense.date)}
                       {expense.note ? ` · ${expense.note}` : ''}
                     </p>
                   </div>
