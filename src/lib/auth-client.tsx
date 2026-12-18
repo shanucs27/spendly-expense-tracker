@@ -57,21 +57,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh()
   }, [refresh])
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    const data = await authRequest<AuthSession>('/login', {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
-    })
-    setSession(data)
+  /**
+   * The sign-in response only proves the server accepted the password. Read the
+   * session back so a browser (or proxy) that dropped the cookie shows an error
+   * instead of silently bouncing to the form.
+   */
+  const adoptSession = useCallback(async () => {
+    try {
+      setSession(await authRequest<AuthSession>('/session'))
+    } catch {
+      setSession(null)
+      throw new Error(
+        'Signed in, but this browser did not keep the session cookie. If you are viewing Spendly through a proxy that strips cookies, open it on its own origin.',
+      )
+    }
   }, [])
 
-  const signUp = useCallback(async (email: string, password: string, name?: string) => {
-    const data = await authRequest<AuthSession>('/signup', {
-      method: 'POST',
-      body: JSON.stringify({ email, password, name }),
-    })
-    setSession(data)
-  }, [])
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      await authRequest<AuthSession>('/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      })
+      await adoptSession()
+    },
+    [adoptSession],
+  )
+
+  const signUp = useCallback(
+    async (email: string, password: string, name?: string) => {
+      await authRequest<AuthSession>('/signup', {
+        method: 'POST',
+        body: JSON.stringify({ email, password, name }),
+      })
+      await adoptSession()
+    },
+    [adoptSession],
+  )
 
   const signOut = useCallback(async () => {
     try {
