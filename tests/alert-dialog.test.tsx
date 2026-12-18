@@ -11,6 +11,7 @@ import {
 } from '../src/components/ui/alert-dialog'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '../src/components/ui/dialog'
 import { Button } from '../src/components/ui/button'
+import { rememberFocus, watchOpenerRemoval } from '../src/components/ui/modal-behavior'
 
 /**
  * Behaviour tests for the modal primitives. They render into a real DOM so the
@@ -18,8 +19,28 @@ import { Button } from '../src/components/ui/button'
  * are asserted on the actual open/close cycle instead of on static markup.
  */
 
+/** Counts the observers the focus watcher opens, so a leaked one is visible. */
+const trackedObservers: { live: boolean }[] = []
+
+function liveObservers() {
+  return trackedObservers.filter((observer) => observer.live).length
+}
+
 beforeAll(() => {
   GlobalRegistrator.register()
+  const Base = globalThis.MutationObserver
+  class TrackedObserver extends Base {
+    live = true
+    constructor(callback: MutationCallback) {
+      super(callback)
+      trackedObservers.push(this)
+    }
+    override disconnect() {
+      this.live = false
+      super.disconnect()
+    }
+  }
+  ;(globalThis as any).MutationObserver = TrackedObserver
 })
 
 afterAll(() => {
@@ -53,6 +74,7 @@ async function mount(element: ReactElement) {
 }
 
 afterEach(async () => {
+  trackedObservers.length = 0
   if (root) root.unmount()
   await tick()
   container?.remove()
@@ -325,6 +347,52 @@ describe('alert dialog modal behaviour', () => {
     expect(buttonByText('Delete').getAttribute('data-variant')).toBe('destructive')
     expect(buttonByText('Cancel').getAttribute('data-variant')).toBe('outline')
     expect(dialog.lastElementChild?.className).toContain('[&_button]:min-h-11')
+  })
+})
+
+describe('the focus watcher never outlives the dialog', () => {
+  test('stops itself when the opener stays on the page (a plain Cancel)', async () => {
+    const button = document.createElement('button')
+    button.textContent = 'opener'
+    document.body.appendChild(button)
+    button.focus()
+
+    const memory = rememberFocus()!
+    const stop = watchOpenerRemoval(memory, null, 60)
+    expect(liveObservers()).toBe(1)
+
+    await new Promise((resolve) => setTimeout(resolve, 250))
+
+    expect(liveObservers()).toBe(0)
+    stop()
+    button.remove()
+  })
+
+  test('a reopen cancels the watcher the previous close left behind', async () => {
+    await openDeleteConfirmation()
+    await pressEscape()
+    await waitFor(() => panel() === null, 'the delete confirmation to close')
+    expect(liveObservers()).toBe(1)
+
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="Delete Bus fare"]')!)
+    await waitFor(() => panel() !== null, 'the delete confirmation to reopen')
+
+    expect(liveObservers()).toBe(0)
+  })
+
+  test('unmounting the dialog stops its watcher', async () => {
+    await openDeleteConfirmation()
+    await pressEscape()
+    await waitFor(() => panel() === null, 'the delete confirmation to close')
+    expect(liveObservers()).toBe(1)
+
+    root?.unmount()
+    await tick()
+    root = null
+    container?.remove()
+    container = null
+
+    expect(liveObservers()).toBe(0)
   })
 })
 

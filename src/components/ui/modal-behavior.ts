@@ -32,7 +32,7 @@ export function initialFocusTarget(panel: HTMLElement): HTMLElement | undefined 
   return focusable.find((element) => !element.matches(DESTRUCTIVE_SELECTOR)) ?? focusable[0]
 }
 
-interface FocusMemory {
+export interface FocusMemory {
   element: HTMLElement
   /** The opener's slot in the tree, as indices into `parent.children`. */
   path: number[]
@@ -59,7 +59,7 @@ function resolveByPath(path: number[]): HTMLElement | null {
   return node instanceof HTMLElement ? node : null
 }
 
-function rememberFocus(): FocusMemory | null {
+export function rememberFocus(): FocusMemory | null {
   const element = document.activeElement
   if (!(element instanceof HTMLElement)) return null
   return { element, path: elementPath(element), index: focusableWithin(document).indexOf(element) }
@@ -133,6 +133,9 @@ function focusByIndex(memory: FocusMemory, panel: HTMLElement | null) {
   }
 }
 
+/** How long the watcher below may live before it gives up and stops itself. */
+export const WATCH_BOUND_MS = 5000
+
 /**
  * Confirming a delete removes the row whose button opened the dialog — but the
  * row is re-fetched, so the list is emptied and refilled a tick (or a request)
@@ -140,24 +143,36 @@ function focusByIndex(memory: FocusMemory, panel: HTMLElement | null) {
  * for the opener leaving the document, then keep looking for a control near
  * where it was until the list is back — deciding while the list is momentarily
  * empty is what used to throw focus at the toolbar.
+ *
+ * Returns the stop function; every path out of here disconnects the observer,
+ * including the bound firing while the opener is still on the page (a plain
+ * Cancel), so nothing is left running behind a closed dialog.
  */
-function watchOpenerRemoval(memory: FocusMemory, panel: HTMLElement | null) {
+export function watchOpenerRemoval(
+  memory: FocusMemory,
+  panel: HTMLElement | null,
+  boundMs: number = WATCH_BOUND_MS,
+): () => void {
   const opener = memory.element
   const { body } = document
-  const deadline = Date.now() + 5000
   let stopped = false
+  let bound: ReturnType<typeof setTimeout> | undefined
 
   const stop = () => {
     if (stopped) return
     stopped = true
     observer.disconnect()
-    clearInterval(poll)
+    if (bound) clearTimeout(bound)
   }
 
-  const attempt = () => {
+  const attempt = (final = false) => {
     if (stopped) return
     const active = document.activeElement
     if (opener.isConnected) {
+      if (final) {
+        stop()
+        return
+      }
       // Someone moved focus on to another control: nothing left to protect.
       if (active && active !== body && active !== opener) stop()
       return
@@ -170,35 +185,34 @@ function watchOpenerRemoval(memory: FocusMemory, panel: HTMLElement | null) {
       stop()
       return
     }
-    if (Date.now() >= deadline) {
+    if (final) {
       stop()
       focusByIndex(memory, panel)
     }
   }
 
-  const observer = new MutationObserver(attempt)
+  const observer = new MutationObserver(() => attempt())
   observer.observe(body, { childList: true, subtree: true })
-  const poll = setInterval(attempt, 100)
-  requestAnimationFrame(attempt)
+  bound = setTimeout(() => attempt(true), boundMs)
+  requestAnimationFrame(() => attempt())
+  return stop
 }
 
 /**
  * Return focus to the opener. When the opener is already gone, put focus where
- * it was rather than dumping it on `<body>`.
+ * it was rather than dumping it on `<body>`. Returns the stop function of the
+ * watcher it leaves behind, if any.
  */
-function restoreFocus(memory: FocusMemory | null, panel: HTMLElement | null) {
-  if (!memory) return
+function restoreFocus(memory: FocusMemory | null, panel: HTMLElement | null): (() => void) | null {
+  if (!memory) return null
   const { element } = memory
   if (element.isConnected) {
     element.focus()
-    if (document.activeElement === element) {
-      watchOpenerRemoval(memory, panel)
-      return
-    }
+    if (document.activeElement === element) return watchOpenerRemoval(memory, panel)
     focusByIndex(memory, panel)
-    return
+    return null
   }
-  watchOpenerRemoval(memory, panel)
+  return watchOpenerRemoval(memory, panel)
 }
 
 export interface ModalBehaviorOptions {
@@ -217,6 +231,7 @@ export function useModalBehavior({ open, panelRef, onClose }: ModalBehaviorOptio
 
   const openerRef = useRef<{ memory: FocusMemory | null } | null>(null)
   const wasOpenRef = useRef(false)
+  const stopWatcherRef = useRef<(() => void) | null>(null)
 
   // Captured during render, before the panel mounts and takes focus, so focus
   // returns to the element that opened the dialog rather than to <body>.
@@ -231,6 +246,10 @@ export function useModalBehavior({ open, panelRef, onClose }: ModalBehaviorOptio
     if (!open) return
     const panel = panelRef.current
     if (!panel) return
+
+    // A dialog that reopens cancels the watcher its last close left behind.
+    stopWatcherRef.current?.()
+    stopWatcherRef.current = null
 
     const opener = openerRef.current?.memory ?? null
     const { body, documentElement } = document
@@ -280,7 +299,17 @@ export function useModalBehavior({ open, panelRef, onClose }: ModalBehaviorOptio
       body.style.overflow = previousOverflow
       documentElement.style.overflow = previousHtmlOverflow
       body.style.paddingRight = previousPaddingRight
-      restoreFocus(opener, panel)
+      stopWatcherRef.current?.()
+      stopWatcherRef.current = restoreFocus(opener, panel)
     }
   }, [open, panelRef])
+
+  // Nothing may outlive the dialog's own component.
+  useEffect(
+    () => () => {
+      stopWatcherRef.current?.()
+      stopWatcherRef.current = null
+    },
+    [],
+  )
 }
