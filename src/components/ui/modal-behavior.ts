@@ -82,12 +82,16 @@ export function useModalBehavior({ open, panelRef, onClose }: ModalBehaviorOptio
   })
 
   const openerRef = useRef<{ memory: FocusMemory | null } | null>(null)
+  const wasOpenRef = useRef(false)
 
   // Captured during render, before the panel mounts and takes focus, so focus
   // returns to the element that opened the dialog rather than to <body>.
-  if (open && openerRef.current === null && typeof document !== 'undefined') {
+  // Keyed on the closed→open transition, so re-renders (and StrictMode's
+  // double-invoked effects) keep the opener instead of overwriting it.
+  if (open && !wasOpenRef.current && typeof document !== 'undefined') {
     openerRef.current = { memory: rememberFocus() }
   }
+  wasOpenRef.current = open
 
   useEffect(() => {
     if (!open) return
@@ -142,7 +146,6 @@ export function useModalBehavior({ open, panelRef, onClose }: ModalBehaviorOptio
       body.style.overflow = previousOverflow
       documentElement.style.overflow = previousHtmlOverflow
       body.style.paddingRight = previousPaddingRight
-      openerRef.current = null
       restoreFocus(opener, panel)
     }
   }, [open, panelRef])
