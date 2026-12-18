@@ -5,12 +5,14 @@ import { ExpenseList } from '../src/components/ExpenseList'
 import { DEFAULT_CATEGORY_COLOR } from '../src/lib/category-color'
 import { prisma } from '../src/lib/db'
 import type { Expense } from '../src/lib/tracker'
+import { authed, deleteUsers, signUp, type TestUser } from './auth-helpers'
 
 const createdCategoryIds: string[] = []
 const createdExpenseIds: string[] = []
 const categoryName = `QA chip ${Date.now()}`
 const categoryColor = '#a855f7'
 let categoryId = ''
+let user: TestUser
 
 const noop = () => {}
 
@@ -19,23 +21,26 @@ async function json(response: Response) {
 }
 
 beforeAll(async () => {
+  user = await signUp({ name: 'Chip test' })
   const category = await prisma.category.create({
-    data: { name: categoryName, color: categoryColor, emoji: '🧪' },
+    data: { name: categoryName, color: categoryColor, emoji: '🧪', userId: user.id },
   })
   categoryId = category.id
   createdCategoryIds.push(category.id)
 
-  const createRes = await app.request('/tracker/expenses', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      amount: 12.5,
-      description: 'QA chip integration coffee',
-      categoryId,
-      date: '2026-05-02',
-      note: 'integration row',
+  const createRes = await app.request(
+    '/tracker/expenses',
+    authed(user.cookie, {
+      method: 'POST',
+      body: JSON.stringify({
+        amount: 12.5,
+        description: 'QA chip integration coffee',
+        categoryId,
+        date: '2026-05-02',
+        note: 'integration row',
+      }),
     }),
-  })
+  )
   const created = await json(createRes)
   createdExpenseIds.push(created.expense.id)
 })
@@ -47,13 +52,17 @@ afterAll(async () => {
   if (createdCategoryIds.length > 0) {
     await prisma.category.deleteMany({ where: { id: { in: createdCategoryIds } } })
   }
+  await deleteUsers([user.id])
   await prisma.$disconnect()
 })
 
 describe('category chip end to end', () => {
   test('the stats rollup returns the colour stored on the category', async () => {
     const stats = await json(
-      await app.request(`/tracker/stats?from=2026-05-01&to=2026-05-31&categoryId=${categoryId}`),
+      await app.request(
+        `/tracker/stats?from=2026-05-01&to=2026-05-31&categoryId=${categoryId}`,
+        authed(user.cookie),
+      ),
     )
     const entry = stats.byCategory.find((row: any) => row.id === categoryId)
     expect(entry).toBeDefined()
@@ -63,7 +72,9 @@ describe('category chip end to end', () => {
   })
 
   test('a row served by the expenses API renders its category as a chip in that colour', async () => {
-    const list = await json(await app.request('/tracker/expenses?q=QA%20chip%20integration%20coffee'))
+    const list = await json(
+      await app.request('/tracker/expenses?q=QA%20chip%20integration%20coffee', authed(user.cookie)),
+    )
     const expenses = list.expenses.filter((expense: Expense) =>
       createdExpenseIds.includes(expense.id),
     ) as Expense[]
