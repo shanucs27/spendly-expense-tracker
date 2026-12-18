@@ -30,7 +30,8 @@
     "*.config.ts",
     "server.tsx",
     "custom-routes.ts",
-    "server/**/*"
+    "server/**/*",
+    "tests/**/*"
   ],
   "watchOptions": {
     "excludeDirectories": [
