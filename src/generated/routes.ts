@@ -11,11 +11,13 @@ import { PrismaClient } from "./prisma/client"
 
 // Route imports
 import { createUserRoutes, setPrisma as setPrismaUser, setUserHooks } from "./user.routes"
+import { createSessionRoutes, setPrisma as setPrismaSession, setSessionHooks } from "./session.routes"
 import { createCategoryRoutes, setPrisma as setPrismaCategory, setCategoryHooks } from "./category.routes"
 import { createExpenseRoutes, setPrisma as setPrismaExpense, setExpenseHooks } from "./expense.routes"
 
 // Hook imports
 import { userHooks } from "./user.hooks"
+import { sessionHooks } from "./session.hooks"
 import { categoryHooks } from "./category.hooks"
 import { expenseHooks } from "./expense.hooks"
 
@@ -24,6 +26,9 @@ export {
   createUserRoutes,
   setPrismaUser,
   setUserHooks,
+  createSessionRoutes,
+  setPrismaSession,
+  setSessionHooks,
   createCategoryRoutes,
   setPrismaCategory,
   setCategoryHooks,
@@ -35,12 +40,14 @@ export {
 // Re-export hooks (model-specific)
 export {
   userHooks,
+  sessionHooks,
   categoryHooks,
   expenseHooks
 }
 
 // Re-export hook types
 export type { UserHooks } from "./user.hooks"
+export type { SessionHooks } from "./session.hooks"
 export type { CategoryHooks } from "./category.hooks"
 export type { ExpenseHooks } from "./expense.hooks"
 
@@ -52,16 +59,19 @@ export function createAllRoutes(prisma: PrismaClient): Hono {
 
   // Set Prisma client for all routes
   setPrismaUser(prisma)
+  setPrismaSession(prisma)
   setPrismaCategory(prisma)
   setPrismaExpense(prisma)
 
   // Set hooks for all routes
   setUserHooks(userHooks)
+  setSessionHooks(sessionHooks)
   setCategoryHooks(categoryHooks)
   setExpenseHooks(expenseHooks)
 
   // Mount routes
   app.route("/users", createUserRoutes())
+  app.route("/sessions", createSessionRoutes())
   app.route("/categories", createCategoryRoutes())
   app.route("/expenses", createExpenseRoutes())
 

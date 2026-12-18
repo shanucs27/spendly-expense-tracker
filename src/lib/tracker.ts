@@ -83,15 +83,26 @@ export function rangeBounds(range: RangeKey, from?: string, to?: string) {
   }
 }
 
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/tracker${path}`, {
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
     ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   })
   const body = await res.json().catch(() => null)
   if (!res.ok) {
     const message = body && typeof body === 'object' && 'error' in body ? String((body as any).error) : null
-    throw new Error(message || `Request failed (${res.status})`)
+    throw new ApiError(message || `Request failed (${res.status})`, res.status)
   }
   return body as T
 }

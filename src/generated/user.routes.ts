@@ -113,9 +113,9 @@ function hookErrorStatus(error: { code?: string; status?: number } | undefined):
 
 // Field allowlists derived from the Prisma schema at code-gen time. Used
 // by `pickWritableFields` to keep the create/update payload Prisma-safe.
-const WRITABLE_SCALAR_FIELDS = ["email", "name", "createdAt", "updatedAt"] as const
-const RELATION_FIELDS = [] as const
-const MODEL_FIELDS: readonly string[] = ["id", "email", "name", "createdAt", "updatedAt"]
+const WRITABLE_SCALAR_FIELDS = ["email", "name", "passwordHash", "createdAt", "updatedAt"] as const
+const RELATION_FIELDS = ["sessions", "categories", "expenses"] as const
+const MODEL_FIELDS: readonly string[] = ["id", "email", "name", "passwordHash", "createdAt", "updatedAt", "sessions", "categories", "expenses"]
 
 type WritableFieldKind =
   | "string" | "date" | "int" | "float" | "bigint" | "boolean"
@@ -129,6 +129,7 @@ type Coerced = { ok: true; value: unknown } | { ok: false; message: string }
 const WRITABLE_FIELD_SPECS: Record<string, WritableFieldSpec> = {
   "email": { kind: "string" },
   "name": { kind: "string" },
+  "passwordHash": { kind: "string" },
   "createdAt": { kind: "date" },
   "updatedAt": { kind: "date" },
 }
@@ -311,6 +312,7 @@ export function createUserRoutes(): Hono {
         }
       }
       
+      let include: any = undefined
       let orderBy: any = undefined
 
       // Honor an `orderBy` query param of the form "field:direction"
@@ -329,6 +331,7 @@ export function createUserRoutes(): Hono {
         }
         if (result?.data) {
           where = result.data.where || where
+          include = result.data.include || include
           orderBy = result.data.orderBy || orderBy
         }
       }
@@ -336,6 +339,7 @@ export function createUserRoutes(): Hono {
       const [items, total] = await Promise.all([
         prisma.user.findMany({
           where,
+          include,
           orderBy,
           take: query.limit ? parseInt(query.limit) : undefined,
           skip: query.offset ? parseInt(query.offset) : undefined,

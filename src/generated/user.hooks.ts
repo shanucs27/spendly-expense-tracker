@@ -65,16 +65,18 @@ export interface UserHooks {
 /**
  * Default User hooks (customize as needed)
  */
+const DISABLED: HookResult = {
+  ok: false,
+  error: {
+    code: "unauthorized",
+    message: "This endpoint is disabled. The app reads and writes data through /api/tracker/* with a session cookie.",
+  },
+}
+
 export const userHooks: UserHooks = {
-  // beforeList: async (ctx) => {
-  //   // Query params are automatically added to where clause
-  //   // Example: GET /api/projects?workspaceId=123 => where: { workspaceId: "123" }
-  //   
-  //   // You can override or extend the where clause:
-  //   // return { ok: true, data: { where: { ...ctx.query, userId: ctx.userId } } }
-  // },
-  // beforeCreate: async (input, ctx) => {
-  //   // Set userId on create
-  //   return { ok: true, data: { ...input, userId: ctx.userId } }
-  // },
+  beforeList: async () => DISABLED,
+  beforeGet: async () => DISABLED,
+  beforeCreate: async () => DISABLED,
+  beforeUpdate: async () => DISABLED,
+  beforeDelete: async () => DISABLED,
 }
