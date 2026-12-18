@@ -99,8 +99,6 @@ export async function destroySession(token: string | undefined): Promise<void> {
 
 const PREVIEW_HOST_SUFFIX = '.preview.shogo.ai'
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/i
-const GATEWAY_HEADER = 'x-shogo-runtime-for'
-const GATEWAY_MARKER_PREFIX = 'ws:proj:'
 
 function effectiveHost(c: Context): string {
   const raw = c.req.header('x-forwarded-host') ?? c.req.header('host') ?? ''
@@ -108,23 +106,35 @@ function effectiveHost(c: Context): string {
 }
 
 /**
- * The public preview gateway drops `Set-Cookie`, so a browser there can only
- * keep a session through an `Authorization` header. That fallback is gated on
- * the request coming from the preview, and everywhere else the cookie is the
- * only transport.
- *
- * The host cannot identify the preview: the gateway rewrites `host` to the pod
- * address and strips `Origin`, `Referer` and `x-forwarded-host` (verified
- * 2026-12-18). What it does add, and a client cannot forge because the gateway
- * overwrites it, is `x-shogo-runtime-for: ws:proj:<projectId>`. The host branch
- * stays for a gateway that forwards the public host.
+ * This deployment's own public URL, when the platform gives us one. The preview
+ * pod carries `PUBLIC_PREVIEW_URL=https://<project>.preview.shogo.ai`; a
+ * published app carries its own domain. That makes this a property of the
+ * deployment, not of a request: no header and no client can turn it on.
+ */
+function isPreviewDeployment(): boolean {
+  for (const name of ['PUBLIC_PREVIEW_URL', 'PREVIEW_URL']) {
+    const value = process.env[name]
+    if (!value) continue
+    try {
+      if (new URL(value).hostname.toLowerCase().endsWith(PREVIEW_HOST_SUFFIX)) return true
+    } catch {
+      // Not a URL; ignore it rather than guess.
+    }
+  }
+  return false
+}
+
+/**
+ * The public preview gateway drops `Set-Cookie` and strips every request header
+ * it does not recognise (verified 2026-12-18), so the preview is the only place
+ * that needs a non-cookie session transport. Both conditions below identify the
+ * preview and neither can be satisfied by a published deployment: the preview
+ * hostname belongs to the preview service, and the deployment URL is set by the
+ * platform, not by a request.
  */
 export function allowsHeaderSession(c: Context): boolean {
   if (effectiveHost(c).endsWith(PREVIEW_HOST_SUFFIX)) return true
-  const marker = c.req.header(GATEWAY_HEADER)
-  const projectId = process.env.PROJECT_ID
-  if (!projectId || !marker?.startsWith(GATEWAY_MARKER_PREFIX)) return false
-  return marker === `${GATEWAY_MARKER_PREFIX}${projectId}`
+  return isPreviewDeployment()
 }
 
 /**

@@ -193,8 +193,6 @@ app.post('/session-rpc', async (c) => {
   if (!allowed) return c.json({ error: 'Path not allowed.' }, 400)
 
   const headers = new Headers({ 'content-type': 'application/json', authorization: `Bearer ${token}` })
-  const marker = c.req.header('x-shogo-runtime-for')
-  if (marker) headers.set('x-shogo-runtime-for', marker)
 
   const url = new URL(`${target.pathname}${target.search}`, c.req.url)
   const body = payload.body === undefined || method === 'GET' ? undefined : JSON.stringify(payload.body)

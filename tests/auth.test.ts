@@ -266,21 +266,30 @@ describe('accounts', () => {
 
 describe('preview session transport', () => {
   const PREVIEW_HOST = 'd115c50e-1708-4935-9e40-8891e9e0b807.preview.shogo.ai'
-  const GATEWAY = { 'x-shogo-runtime-for': 'ws:proj:proj-transport-test' }
-  const previousProjectId = process.env.PROJECT_ID
+  const previousPreviewUrl = process.env.PUBLIC_PREVIEW_URL
+  const previousPreviewUrlAlt = process.env.PREVIEW_URL
 
   const tokenOf = (user: TestUser) => user.cookie.replace('session=', '')
 
+  /** `undefined` = this deployment is not the preview, whatever the request carries. */
+  const asDeployment = (url: string | undefined) => {
+    if (url === undefined) delete process.env.PUBLIC_PREVIEW_URL
+    else process.env.PUBLIC_PREVIEW_URL = url
+  }
+
   beforeAll(() => {
-    process.env.PROJECT_ID = 'proj-transport-test'
+    asDeployment(undefined)
   })
 
   afterAll(() => {
-    if (previousProjectId === undefined) delete process.env.PROJECT_ID
-    else process.env.PROJECT_ID = previousProjectId
+    if (previousPreviewUrl === undefined) delete process.env.PUBLIC_PREVIEW_URL
+    else process.env.PUBLIC_PREVIEW_URL = previousPreviewUrl
+    if (previousPreviewUrlAlt === undefined) delete process.env.PREVIEW_URL
+    else process.env.PREVIEW_URL = previousPreviewUrlAlt
   })
 
   test('a bearer token is refused on any host that is not the preview gateway', async () => {
+    asDeployment(undefined)
     const user = await makeUser()
     const token = tokenOf(user)
 
@@ -306,45 +315,79 @@ describe('preview session transport', () => {
     expect(malformed.status).toBe(401)
   })
 
-  test('a gateway marker for another project does not unlock header auth', async () => {
+  test('no request header can turn the fallback on in a non-preview deployment', async () => {
+    asDeployment(undefined)
     const user = await makeUser()
     const token = tokenOf(user)
 
-    for (const marker of ['ws:proj:someone-else', 'ws:proj:', 'ws:proj', 'other:proj:proj-transport-test']) {
+    for (const marker of ['ws:proj:d115c50e-1708-4935-9e40-8891e9e0b807', 'ws:proj:someone-else', '']) {
       const res = await app.request('/tracker/bootstrap', {
-        headers: { authorization: `Bearer ${token}`, host: 'internal:3101', 'x-shogo-runtime-for': marker },
+        headers: {
+          authorization: `Bearer ${token}`,
+          host: '67.213.118.79:20331',
+          'x-shogo-runtime-for': marker,
+          'x-forwarded-host': 'spoofed.example',
+        },
       })
       expect({ marker, status: res.status }).toEqual({ marker, status: 401 })
     }
 
-    delete process.env.PROJECT_ID
-    const unset = await app.request('/tracker/bootstrap', {
-      headers: { authorization: `Bearer ${token}`, host: 'internal:3101', ...GATEWAY },
+    const rpc = await app.request('/session-rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', host: '67.213.118.79:20331' },
+      body: JSON.stringify({ sessionToken: token, path: '/tracker/bootstrap' }),
     })
-    expect(unset.status).toBe(401)
-    process.env.PROJECT_ID = 'proj-transport-test'
+    expect(rpc.status).toBe(404)
+  })
+
+  test('a published deployment URL does not enable the fallback', async () => {
+    asDeployment('https://spendly.example.com')
+    const user = await makeUser()
+
+    const res = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${tokenOf(user)}`, host: 'spendly.example.com' },
+    })
+    expect(res.status).toBe(401)
+
+    process.env.PREVIEW_URL = 'https://preview.shogo.ai'
+    const bare = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${tokenOf(user)}`, host: 'spendly.example.com' },
+    })
+    expect(bare.status).toBe(401)
+
+    asDeployment(undefined)
+    delete process.env.PREVIEW_URL
   })
 
   test('a bearer token is accepted on the preview gateway', async () => {
     const user = await makeUser()
     const token = tokenOf(user)
 
-    const res = await app.request('/tracker/bootstrap', {
-      headers: { authorization: `Bearer ${token}`, host: PREVIEW_HOST },
+    asDeployment(`https://${PREVIEW_HOST}`)
+    const onPodAddress = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${token}`, host: '67.213.118.79:20331' },
     })
-    expect(res.status).toBe(200)
-    const body = await json<{ categories: unknown[] }>(res)
+    expect(onPodAddress.status).toBe(200)
+    const body = await json<{ categories: unknown[] }>(onPodAddress)
     expect(body.categories.length).toBeGreaterThan(0)
 
-    const forwarded = await app.request('/tracker/bootstrap', {
+    asDeployment(undefined)
+    const viaHost = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${token}`, host: PREVIEW_HOST },
+    })
+    expect(viaHost.status).toBe(200)
+
+    const viaForwardedHost = await app.request('/tracker/bootstrap', {
       headers: { authorization: `Bearer ${token}`, 'x-forwarded-host': PREVIEW_HOST, host: 'internal:3101' },
     })
-    expect(forwarded.status).toBe(200)
+    expect(viaForwardedHost.status).toBe(200)
 
-    const viaMarker = await app.request('/tracker/bootstrap', {
-      headers: { authorization: `Bearer ${token}`, host: '67.213.118.79:20331', ...GATEWAY },
+    process.env.PREVIEW_URL = `https://${PREVIEW_HOST}`
+    const viaAltEnv = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${token}`, host: '67.213.118.79:20331' },
     })
-    expect(viaMarker.status).toBe(200)
+    expect(viaAltEnv.status).toBe(200)
+    delete process.env.PREVIEW_URL
   })
 
   test('the cookie still wins when both a cookie and a header are present', async () => {
@@ -396,12 +439,13 @@ describe('preview session transport', () => {
   })
 
   test('the preview RPC route carries a session in the request body', async () => {
+    asDeployment(`https://${PREVIEW_HOST}`)
     const user = await makeUser()
     const token = tokenOf(user)
-    const rpc = (payload: Record<string, unknown>, headers: Record<string, string> = GATEWAY) =>
+    const rpc = (payload: Record<string, unknown>) =>
       app.request('/session-rpc', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', host: 'internal:3101', ...headers },
+        headers: { 'content-type': 'application/json', host: '67.213.118.79:20331' },
         body: JSON.stringify(payload),
       })
 
@@ -423,7 +467,6 @@ describe('preview session transport', () => {
     createdExpenseIds.push((await json<{ expense: { id: string } }>(created)).expense.id)
 
     expect((await rpc({ method: 'GET', path: '/tracker/bootstrap' })).status).toBe(401)
-    expect((await rpc({ sessionToken: token, path: '/tracker/bootstrap' }, {})).status).toBe(404)
 
     for (const path of [
       '/users',
@@ -434,9 +477,12 @@ describe('preview session transport', () => {
       const res = await rpc({ sessionToken: token, path })
       expect({ path, status: res.status }).toEqual({ path, status: 400 })
     }
+
+    asDeployment(undefined)
+    expect((await rpc({ sessionToken: token, path: '/tracker/bootstrap' })).status).toBe(404)
   })
 
-  test('the sign-in body carries the token only on a preview host', async () => {
+  test('the sign-in body carries the token only on a preview deployment', async () => {
     const signUpOn = (headers: Record<string, string>, email: string) =>
       app.request('/auth/signup', {
         method: 'POST',
@@ -444,21 +490,20 @@ describe('preview session transport', () => {
         body: JSON.stringify({ email, password: 'correct-horse-battery' }),
       })
 
-    const preview = await signUpOn({ host: PREVIEW_HOST }, `dev2-transport-preview-${Date.now()}@example.test`)
+    asDeployment(`https://${PREVIEW_HOST}`)
+    const preview = await signUpOn({ host: '67.213.118.79:20331' }, `dev2-transport-preview-${Date.now()}@example.test`)
     expect(preview.status).toBe(201)
     const previewBody = await json<{ user: { id: string }; sessionToken?: string }>(preview)
     createdUserIds.push(previewBody.user.id)
     expect(previewBody.sessionToken).toMatch(/^[0-9a-f]{64}$/)
     expect(sessionCookie(preview)).toBe(`session=${previewBody.sessionToken}`)
 
-    const viaGateway = await signUpOn(
-      { host: '67.213.118.79:20331', ...GATEWAY },
-      `dev2-transport-gateway-${Date.now()}@example.test`,
-    )
-    expect(viaGateway.status).toBe(201)
-    const gatewayBody = await json<{ user: { id: string }; sessionToken?: string }>(viaGateway)
-    createdUserIds.push(gatewayBody.user.id)
-    expect(gatewayBody.sessionToken).toMatch(/^[0-9a-f]{64}$/)
+    asDeployment(undefined)
+    const viaHost = await signUpOn({ host: PREVIEW_HOST }, `dev2-transport-host-${Date.now()}@example.test`)
+    expect(viaHost.status).toBe(201)
+    const hostBody = await json<{ user: { id: string }; sessionToken?: string }>(viaHost)
+    createdUserIds.push(hostBody.user.id)
+    expect(hostBody.sessionToken).toMatch(/^[0-9a-f]{64}$/)
 
     const plain = await signUpOn({ host: 'spendly.example.com' }, `dev2-transport-plain-${Date.now()}@example.test`)
     expect(plain.status).toBe(201)
