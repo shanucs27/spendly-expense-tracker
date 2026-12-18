@@ -264,6 +264,211 @@ describe('accounts', () => {
   })
 })
 
+describe('preview session transport', () => {
+  const PREVIEW_HOST = 'd115c50e-1708-4935-9e40-8891e9e0b807.preview.shogo.ai'
+  const GATEWAY = { 'x-shogo-runtime-for': 'ws:proj:proj-transport-test' }
+  const previousProjectId = process.env.PROJECT_ID
+
+  const tokenOf = (user: TestUser) => user.cookie.replace('session=', '')
+
+  beforeAll(() => {
+    process.env.PROJECT_ID = 'proj-transport-test'
+  })
+
+  afterAll(() => {
+    if (previousProjectId === undefined) delete process.env.PROJECT_ID
+    else process.env.PROJECT_ID = previousProjectId
+  })
+
+  test('a bearer token is refused on any host that is not the preview gateway', async () => {
+    const user = await makeUser()
+    const token = tokenOf(user)
+
+    for (const host of [
+      'spendly.example.com',
+      'localhost:8080',
+      'preview.shogo.ai',
+      'preview.shogo.ai.evil.example',
+      'evilpreview.shogo.ai',
+    ]) {
+      const res = await app.request('/tracker/bootstrap', {
+        headers: { authorization: `Bearer ${token}`, host },
+      })
+      expect({ host, status: res.status }).toEqual({ host, status: 401 })
+    }
+
+    const noBearer = await app.request('/tracker/bootstrap', { headers: { host: PREVIEW_HOST } })
+    expect(noBearer.status).toBe(401)
+
+    const malformed = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Token ${token}`, host: PREVIEW_HOST },
+    })
+    expect(malformed.status).toBe(401)
+  })
+
+  test('a gateway marker for another project does not unlock header auth', async () => {
+    const user = await makeUser()
+    const token = tokenOf(user)
+
+    for (const marker of ['ws:proj:someone-else', 'ws:proj:', 'ws:proj', 'other:proj:proj-transport-test']) {
+      const res = await app.request('/tracker/bootstrap', {
+        headers: { authorization: `Bearer ${token}`, host: 'internal:3101', 'x-shogo-runtime-for': marker },
+      })
+      expect({ marker, status: res.status }).toEqual({ marker, status: 401 })
+    }
+
+    delete process.env.PROJECT_ID
+    const unset = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${token}`, host: 'internal:3101', ...GATEWAY },
+    })
+    expect(unset.status).toBe(401)
+    process.env.PROJECT_ID = 'proj-transport-test'
+  })
+
+  test('a bearer token is accepted on the preview gateway', async () => {
+    const user = await makeUser()
+    const token = tokenOf(user)
+
+    const res = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${token}`, host: PREVIEW_HOST },
+    })
+    expect(res.status).toBe(200)
+    const body = await json<{ categories: unknown[] }>(res)
+    expect(body.categories.length).toBeGreaterThan(0)
+
+    const forwarded = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${token}`, 'x-forwarded-host': PREVIEW_HOST, host: 'internal:3101' },
+    })
+    expect(forwarded.status).toBe(200)
+
+    const viaMarker = await app.request('/tracker/bootstrap', {
+      headers: { authorization: `Bearer ${token}`, host: '67.213.118.79:20331', ...GATEWAY },
+    })
+    expect(viaMarker.status).toBe(200)
+  })
+
+  test('the cookie still wins when both a cookie and a header are present', async () => {
+    const alice = await makeUser()
+    const bob = await makeUser()
+
+    const aliceCategories = (
+      await json<{ categories: { id: string }[] }>(
+        await app.request('/tracker/bootstrap', authed(alice.cookie)),
+      )
+    ).categories.map((category) => category.id)
+    const bobCategories = (
+      await json<{ categories: { id: string }[] }>(
+        await app.request('/tracker/bootstrap', authed(bob.cookie)),
+      )
+    ).categories.map((category) => category.id)
+
+    const res = await app.request(
+      '/tracker/bootstrap',
+      authed(alice.cookie, {
+        headers: { authorization: `Bearer ${tokenOf(bob)}`, host: PREVIEW_HOST },
+      }),
+    )
+    expect(res.status).toBe(200)
+    const returned = (await json<{ categories: { id: string }[] }>(res)).categories.map((c) => c.id)
+    expect(returned.sort()).toEqual(aliceCategories.sort())
+    expect(returned).not.toContain(bobCategories[0]!)
+
+    const garbageCookie = await app.request(
+      '/tracker/bootstrap',
+      authed('session=deadbeef', { headers: { authorization: `Bearer ${tokenOf(bob)}`, host: PREVIEW_HOST } }),
+    )
+    expect(garbageCookie.status).toBe(401)
+  })
+
+  test('sign-out over the header kills the session for the cookie too', async () => {
+    const user = await makeUser()
+    const token = tokenOf(user)
+    const previewHeaders = { authorization: `Bearer ${token}`, host: PREVIEW_HOST }
+
+    expect((await app.request('/auth/session', { headers: previewHeaders })).status).toBe(200)
+
+    const logout = await app.request('/auth/logout', { method: 'POST', headers: previewHeaders })
+    expect(logout.status).toBe(200)
+
+    expect((await app.request('/auth/session', { headers: previewHeaders })).status).toBe(401)
+    expect((await app.request('/auth/session', authed(user.cookie))).status).toBe(401)
+    expect(await prisma.session.count({ where: { id: token } })).toBe(0)
+  })
+
+  test('the preview RPC route carries a session in the request body', async () => {
+    const user = await makeUser()
+    const token = tokenOf(user)
+    const rpc = (payload: Record<string, unknown>, headers: Record<string, string> = GATEWAY) =>
+      app.request('/session-rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', host: 'internal:3101', ...headers },
+        body: JSON.stringify(payload),
+      })
+
+    const bootstrap = await rpc({ sessionToken: token, method: 'GET', path: '/tracker/bootstrap' })
+    expect(bootstrap.status).toBe(200)
+    const bootstrapBody = await json<{ categories: { id: string }[] }>(bootstrap)
+    expect(bootstrapBody.categories.length).toBeGreaterThan(0)
+
+    const session = await rpc({ sessionToken: token, path: '/auth/session' })
+    expect(session.status).toBe(200)
+
+    const created = await rpc({
+      sessionToken: token,
+      method: 'POST',
+      path: '/tracker/expenses',
+      body: { amount: 7.25, description: 'Written through the preview RPC', categoryId: bootstrapBody.categories[0]!.id },
+    })
+    expect(created.status).toBe(201)
+    createdExpenseIds.push((await json<{ expense: { id: string } }>(created)).expense.id)
+
+    expect((await rpc({ method: 'GET', path: '/tracker/bootstrap' })).status).toBe(401)
+    expect((await rpc({ sessionToken: token, path: '/tracker/bootstrap' }, {})).status).toBe(404)
+
+    for (const path of [
+      '/users',
+      '/auth/signup',
+      '/tracker/../../auth/signup',
+      'https://evil.example/tracker/bootstrap',
+    ]) {
+      const res = await rpc({ sessionToken: token, path })
+      expect({ path, status: res.status }).toEqual({ path, status: 400 })
+    }
+  })
+
+  test('the sign-in body carries the token only on a preview host', async () => {
+    const signUpOn = (headers: Record<string, string>, email: string) =>
+      app.request('/auth/signup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ email, password: 'correct-horse-battery' }),
+      })
+
+    const preview = await signUpOn({ host: PREVIEW_HOST }, `dev2-transport-preview-${Date.now()}@example.test`)
+    expect(preview.status).toBe(201)
+    const previewBody = await json<{ user: { id: string }; sessionToken?: string }>(preview)
+    createdUserIds.push(previewBody.user.id)
+    expect(previewBody.sessionToken).toMatch(/^[0-9a-f]{64}$/)
+    expect(sessionCookie(preview)).toBe(`session=${previewBody.sessionToken}`)
+
+    const viaGateway = await signUpOn(
+      { host: '67.213.118.79:20331', ...GATEWAY },
+      `dev2-transport-gateway-${Date.now()}@example.test`,
+    )
+    expect(viaGateway.status).toBe(201)
+    const gatewayBody = await json<{ user: { id: string }; sessionToken?: string }>(viaGateway)
+    createdUserIds.push(gatewayBody.user.id)
+    expect(gatewayBody.sessionToken).toMatch(/^[0-9a-f]{64}$/)
+
+    const plain = await signUpOn({ host: 'spendly.example.com' }, `dev2-transport-plain-${Date.now()}@example.test`)
+    expect(plain.status).toBe(201)
+    const plainBody = await json<{ user: { id: string }; sessionToken?: string }>(plain)
+    createdUserIds.push(plainBody.user.id)
+    expect(plainBody.sessionToken).toBeUndefined()
+    expect(sessionCookie(plain)).toMatch(/^session=[0-9a-f]{64}$/)
+  })
+})
+
 describe('per-user isolation', () => {
   test('one user cannot read, patch or delete another user\'s expense', async () => {
     const alice = await makeUser()

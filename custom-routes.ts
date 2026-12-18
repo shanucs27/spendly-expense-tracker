@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { DEFAULT_CATEGORY_COLOR, categoryColor } from './src/lib/category-color'
 import {
+  allowsHeaderSession,
   clearLoginFailures,
   clearSessionCookie,
   clientIp,
@@ -16,6 +17,7 @@ import {
   recordLoginFailure,
   requiresOriginCheck,
   resolveSession,
+  sessionTokenBody,
   setSessionCookie,
   validatePassword,
   verifyAgainstDummyHash,
@@ -155,6 +157,55 @@ app.use('*', async (c, next) => {
   await next()
 })
 
+/**
+ * The public preview gateway forwards only a fixed set of request headers — it
+ * strips `Cookie`, `Authorization` and every custom header — and drops
+ * `Set-Cookie` from responses (verified 2026-12-18), so neither the cookie nor a
+ * header reaches the app there. What does arrive is the request body, so preview
+ * traffic carries the session in the body of this one POST and is re-dispatched
+ * internally, where the bearer token is read as usual.
+ *
+ * Gated on the preview marker and restricted to this app's own API paths: on any
+ * other deployment it is not routed at all.
+ */
+app.post('/session-rpc', async (c) => {
+  if (!allowsHeaderSession(c)) return c.json({ error: 'Not available.' }, 404)
+
+  const payload = await c.req.json().catch(() => null)
+  if (!payload) return c.json({ error: 'Invalid JSON body' }, 400)
+
+  const token = String(payload.sessionToken ?? '')
+  if (!token) return c.json({ error: 'Authentication required.' }, 401)
+
+  const method = String(payload.method ?? 'GET').toUpperCase()
+  const path = String(payload.path ?? '')
+  let target: URL
+  try {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//')) throw new Error('absolute')
+    target = new URL(path, 'http://internal.local')
+  } catch {
+    return c.json({ error: 'Invalid path.' }, 400)
+  }
+  const allowed =
+    /^\/tracker(\/|$)/.test(target.pathname) ||
+    target.pathname === '/auth/session' ||
+    target.pathname === '/auth/logout'
+  if (!allowed) return c.json({ error: 'Path not allowed.' }, 400)
+
+  const headers = new Headers({ 'content-type': 'application/json', authorization: `Bearer ${token}` })
+  const marker = c.req.header('x-shogo-runtime-for')
+  if (marker) headers.set('x-shogo-runtime-for', marker)
+
+  const url = new URL(`${target.pathname}${target.search}`, c.req.url)
+  const body = payload.body === undefined || method === 'GET' ? undefined : JSON.stringify(payload.body)
+  const response = await app.fetch(new Request(url, { method, headers, body }))
+
+  return new Response(response.body, {
+    status: response.status,
+    headers: { 'content-type': response.headers.get('content-type') ?? 'application/json' },
+  })
+})
+
 app.post('/auth/signup', async (c) => {
   const body = await c.req.json().catch(() => null)
   if (!body) return c.json({ error: 'Invalid JSON body' }, 400)
@@ -174,9 +225,10 @@ app.post('/auth/signup', async (c) => {
     data: { email, name, passwordHash: await hashPassword(password) },
   })
   await ensureCategories(user.id)
-  setSessionCookie(c, await createSession(user.id))
+  const token = await createSession(user.id)
+  setSessionCookie(c, token)
 
-  return c.json({ user: serializeUser(user) }, 201)
+  return c.json({ user: serializeUser(user), ...sessionTokenBody(c, token) }, 201)
 })
 
 app.post('/auth/login', async (c) => {
@@ -206,8 +258,9 @@ app.post('/auth/login', async (c) => {
   }
 
   clearLoginFailures(key)
-  setSessionCookie(c, await createSession(user.id))
-  return c.json({ user: serializeUser(user) })
+  const token = await createSession(user.id)
+  setSessionCookie(c, token)
+  return c.json({ user: serializeUser(user), ...sessionTokenBody(c, token) })
 })
 
 app.post('/auth/logout', async (c) => {

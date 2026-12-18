@@ -1,3 +1,5 @@
+import { clearStoredSessionToken, sessionFetch } from './session-token'
+
 export type Category = {
   id: string
   name: string
@@ -94,13 +96,17 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/tracker${path}`, {
+  const res = await sessionFetch(`/api/tracker${path}`, {
     credentials: 'include',
     ...init,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
   })
   const body = await res.json().catch(() => null)
   if (!res.ok) {
+    if (res.status === 401) clearStoredSessionToken()
     const message = body && typeof body === 'object' && 'error' in body ? String((body as any).error) : null
     throw new ApiError(message || `Request failed (${res.status})`, res.status)
   }

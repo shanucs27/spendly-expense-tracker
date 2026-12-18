@@ -97,8 +97,49 @@ export async function destroySession(token: string | undefined): Promise<void> {
   await prisma.session.deleteMany({ where: { id: token } })
 }
 
+const PREVIEW_HOST_SUFFIX = '.preview.shogo.ai'
+const BEARER_PATTERN = /^Bearer\s+(\S+)$/i
+const GATEWAY_HEADER = 'x-shogo-runtime-for'
+const GATEWAY_MARKER_PREFIX = 'ws:proj:'
+
+function effectiveHost(c: Context): string {
+  const raw = c.req.header('x-forwarded-host') ?? c.req.header('host') ?? ''
+  return raw.split(',')[0]!.trim().replace(/:\d+$/, '').toLowerCase()
+}
+
+/**
+ * The public preview gateway drops `Set-Cookie`, so a browser there can only
+ * keep a session through an `Authorization` header. That fallback is gated on
+ * the request coming from the preview, and everywhere else the cookie is the
+ * only transport.
+ *
+ * The host cannot identify the preview: the gateway rewrites `host` to the pod
+ * address and strips `Origin`, `Referer` and `x-forwarded-host` (verified
+ * 2026-12-18). What it does add, and a client cannot forge because the gateway
+ * overwrites it, is `x-shogo-runtime-for: ws:proj:<projectId>`. The host branch
+ * stays for a gateway that forwards the public host.
+ */
+export function allowsHeaderSession(c: Context): boolean {
+  if (effectiveHost(c).endsWith(PREVIEW_HOST_SUFFIX)) return true
+  const marker = c.req.header(GATEWAY_HEADER)
+  const projectId = process.env.PROJECT_ID
+  if (!projectId || !marker?.startsWith(GATEWAY_MARKER_PREFIX)) return false
+  return marker === `${GATEWAY_MARKER_PREFIX}${projectId}`
+}
+
+/**
+ * The preview host also needs the token in the sign-in response body, since it
+ * never arrives as a cookie. Anywhere else the body stays token-free.
+ */
+export function sessionTokenBody(c: Context, token: string): { sessionToken?: string } {
+  return allowsHeaderSession(c) ? { sessionToken: token } : {}
+}
+
 export function readSessionToken(c: Context): string | undefined {
-  return getCookie(c, SESSION_COOKIE)
+  const cookie = getCookie(c, SESSION_COOKIE)
+  if (cookie) return cookie
+  if (!allowsHeaderSession(c)) return undefined
+  return BEARER_PATTERN.exec(c.req.header('authorization')?.trim() ?? '')?.[1]
 }
 
 export function setSessionCookie(c: Context, token: string): void {
