@@ -1,10 +1,28 @@
-import { useState, createContext, useContext, type HTMLAttributes, type ReactNode } from 'react'
+import {
+  useState,
+  useCallback,
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  type HTMLAttributes,
+  type ReactNode,
+} from 'react'
 import { cn } from '@/lib/cn'
 import { X } from 'lucide-react'
+import { useModalBehavior } from './modal-behavior'
 
-const DialogContext = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+const DialogContext = createContext<{
+  open: boolean
+  setOpen: (v: boolean) => void
+  titleId: string
+  descriptionId: string
+}>({
   open: false,
   setOpen: () => {},
+  titleId: '',
+  descriptionId: '',
 })
 
 interface DialogProps {
@@ -17,13 +35,19 @@ interface DialogProps {
 export function Dialog({ open: controlledOpen, defaultOpen = false, onOpenChange, children }: DialogProps) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen)
   const open = controlledOpen ?? internalOpen
-  const setOpen = (v: boolean) => {
+  const onOpenChangeRef = useRef(onOpenChange)
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange
+  })
+  const setOpen = useCallback((v: boolean) => {
     setInternalOpen(v)
-    onOpenChange?.(v)
-  }
+    onOpenChangeRef.current?.(v)
+  }, [])
+  const titleId = useId()
+  const descriptionId = useId()
 
   return (
-    <DialogContext.Provider value={{ open, setOpen }}>
+    <DialogContext.Provider value={{ open, setOpen, titleId, descriptionId }}>
       {children}
     </DialogContext.Provider>
   )
@@ -39,13 +63,22 @@ export function DialogTrigger({ children, className, ...props }: HTMLAttributes<
 }
 
 export function DialogContent({ className, children, ...props }: HTMLAttributes<HTMLDivElement>) {
-  const { open, setOpen } = useContext(DialogContext)
+  const { open, setOpen, titleId, descriptionId } = useContext(DialogContext)
+  const panelRef = useRef<HTMLDivElement>(null)
+
+  useModalBehavior({ open, panelRef, onClose: () => setOpen(false) })
+
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="fixed inset-0 bg-black/50" onClick={() => setOpen(false)} />
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
+      <div className="fixed inset-0 bg-black/50" onClick={() => setOpen(false)} aria-hidden="true" />
       <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
         className={cn(
           'relative z-50 grid w-full max-w-lg gap-4 rounded-lg border bg-background p-6 shadow-lg',
           className,
@@ -54,7 +87,9 @@ export function DialogContent({ className, children, ...props }: HTMLAttributes<
       >
         {children}
         <button
-          className="absolute right-4 top-4 rounded-sm opacity-70 hover:opacity-100"
+          type="button"
+          aria-label="Close dialog"
+          className="absolute right-2 top-2 grid h-11 w-11 place-items-center rounded-md text-muted-foreground opacity-70 transition-colors hover:bg-accent hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => setOpen(false)}
         >
           <X size={16} />
@@ -69,11 +104,19 @@ export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElem
 }
 
 export function DialogTitle({ className, ...props }: HTMLAttributes<HTMLHeadingElement>) {
-  return <h2 className={cn('text-lg font-semibold leading-none tracking-tight', className)} {...props} />
+  const { titleId } = useContext(DialogContext)
+  return (
+    <h2
+      id={titleId}
+      className={cn('text-lg font-semibold leading-none tracking-tight', className)}
+      {...props}
+    />
+  )
 }
 
 export function DialogDescription({ className, ...props }: HTMLAttributes<HTMLParagraphElement>) {
-  return <p className={cn('text-sm text-muted-foreground', className)} {...props} />
+  const { descriptionId } = useContext(DialogContext)
+  return <p id={descriptionId} className={cn('text-sm text-muted-foreground', className)} {...props} />
 }
 
 export function DialogFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
