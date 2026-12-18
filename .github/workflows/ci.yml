@@ -36,6 +36,17 @@ jobs:
       - name: Apply database schema
         run: bun run db:push
 
+      - name: Check generated code is up to date
+        run: |
+          bun run generate
+          CHANGED=$(git status --porcelain -- src/generated server.tsx)
+          if [ -n "$CHANGED" ]; then
+            echo "::error::Committed generated code is stale. Run 'bun run generate' and commit the result."
+            echo "$CHANGED"
+            git --no-pager diff -- src/generated server.tsx
+            exit 1
+          fi
+
       - name: Typecheck
         run: bun x tsc --noEmit
 
