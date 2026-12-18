@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { DEFAULT_CATEGORY_COLOR, categoryColor } from './src/lib/category-color'
 import { prisma } from './src/lib/db'
 
 const app = new Hono()
@@ -13,7 +14,7 @@ const DEFAULT_CATEGORIES = [
   { name: 'Health', color: '#ef4444', emoji: '💊' },
   { name: 'Entertainment', color: '#14b8a6', emoji: '🎬' },
   { name: 'Travel', color: '#0ea5e9', emoji: '✈️' },
-  { name: 'Other', color: '#64748b', emoji: '💸' },
+  { name: 'Other', color: DEFAULT_CATEGORY_COLOR, emoji: '💸' },
 ]
 
 const DEMO_EXPENSES = [
@@ -235,7 +236,7 @@ app.get('/tracker/stats', async (c) => {
     const entry = catMap.get(e.categoryId) ?? {
       id: e.categoryId,
       name: e.category?.name ?? 'Unknown',
-      color: e.category?.color ?? '#64748b',
+      color: categoryColor(e.category?.color),
       emoji: e.category?.emoji ?? '💸',
       total: 0,
       count: 0,
