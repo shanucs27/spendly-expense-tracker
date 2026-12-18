@@ -34,37 +34,171 @@ export function initialFocusTarget(panel: HTMLElement): HTMLElement | undefined 
 
 interface FocusMemory {
   element: HTMLElement
-  /** Position among the document's focusable controls, used when `element` is gone. */
+  /** The opener's slot in the tree, as indices into `parent.children`. */
+  path: number[]
+  /** Position among the document's focusable controls, the last resort. */
   index: number
+}
+
+function elementPath(element: HTMLElement): number[] {
+  const path: number[] = []
+  let node: HTMLElement | null = element
+  while (node?.parentElement) {
+    path.unshift(Array.prototype.indexOf.call(node.parentElement.children, node))
+    node = node.parentElement
+  }
+  return path
+}
+
+function resolveByPath(path: number[]): HTMLElement | null {
+  let node: Element | null = document.documentElement
+  for (const index of path) {
+    if (!node) return null
+    node = node.children[index] ?? null
+  }
+  return node instanceof HTMLElement ? node : null
 }
 
 function rememberFocus(): FocusMemory | null {
   const element = document.activeElement
   if (!(element instanceof HTMLElement)) return null
-  return { element, index: focusableWithin(document).indexOf(element) }
+  return { element, path: elementPath(element), index: focusableWithin(document).indexOf(element) }
+}
+
+function childElements(node: HTMLElement): HTMLElement[] {
+  return Array.from(node.children).filter((child): child is HTMLElement => child instanceof HTMLElement)
+}
+
+function firstFocusable(node: HTMLElement): HTMLElement | null {
+  if (node.matches(FOCUSABLE_SELECTOR) && isVisible(node)) return node
+  return focusableWithin(node)[0] ?? null
+}
+
+function lastFocusable(node: HTMLElement): HTMLElement | null {
+  const items = focusableWithin(node)
+  if (node.matches(FOCUSABLE_SELECTOR) && isVisible(node)) items.unshift(node)
+  return items[items.length - 1] ?? null
+}
+
+function focusIfPossible(candidate: HTMLElement | null): boolean {
+  if (!candidate) return false
+  candidate.focus()
+  return document.activeElement === candidate
 }
 
 /**
- * Return focus to the opener. When the opener no longer exists — confirming a
- * delete removes the row whose button opened the dialog — fall back to the
- * nearest surviving control in document order instead of dumping focus on
- * `<body>`.
+ * Put focus where the opener used to be, in the list as it is now: the row that
+ * took its place if there is one, else the nearest control after the hole it
+ * left, else the nearest one before it. The search never leaves the opener's own
+ * container and its immediate siblings — climbing further is how focus used to
+ * end up on the toolbar.
+ */
+function focusNearRememberedPosition(memory: FocusMemory): boolean {
+  const last = memory.path.length - 1
+  const slot = resolveByPath(memory.path)
+
+  if (slot) {
+    const offset = Math.min(memory.path[last] ?? 0, childElements(slot).length)
+    const children = childElements(slot)
+    for (let index = offset; index < children.length; index += 1) {
+      if (focusIfPossible(firstFocusable(children[index]))) return true
+    }
+    for (let index = offset - 1; index >= 0; index -= 1) {
+      if (focusIfPossible(lastFocusable(children[index]))) return true
+    }
+    if (slot !== memory.element && focusIfPossible(firstFocusable(slot))) return true
+  }
+
+  // The slot itself is gone (the list was replaced): use the level above it.
+  const parent = resolveByPath(memory.path.slice(0, last))
+  if (!parent) return false
+  const offset = memory.path[last] ?? 0
+  const siblings = childElements(parent)
+  for (let index = offset; index < siblings.length; index += 1) {
+    if (focusIfPossible(firstFocusable(siblings[index]))) return true
+  }
+  for (let index = Math.min(offset, siblings.length) - 1; index >= 0; index -= 1) {
+    if (focusIfPossible(lastFocusable(siblings[index]))) return true
+  }
+  return false
+}
+
+/** Last resort: the same position among the document's focusable controls. */
+function focusByIndex(memory: FocusMemory, panel: HTMLElement | null) {
+  const survivors = focusableWithin(document).filter((candidate) => !panel?.contains(candidate))
+  if (survivors.length === 0) return
+  const start = Math.max(0, Math.min(memory.index, survivors.length - 1))
+  for (let offset = 0; offset < survivors.length; offset += 1) {
+    if (focusIfPossible(survivors[(start + offset) % survivors.length])) return
+  }
+}
+
+/**
+ * Confirming a delete removes the row whose button opened the dialog — but the
+ * row is re-fetched, so the list is emptied and refilled a tick (or a request)
+ * after the dialog closed. Focus is still on the opener at that moment, so watch
+ * for the opener leaving the document, then keep looking for a control near
+ * where it was until the list is back — deciding while the list is momentarily
+ * empty is what used to throw focus at the toolbar.
+ */
+function watchOpenerRemoval(memory: FocusMemory, panel: HTMLElement | null) {
+  const opener = memory.element
+  const { body } = document
+  const deadline = Date.now() + 5000
+  let stopped = false
+
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    observer.disconnect()
+    clearInterval(poll)
+  }
+
+  const attempt = () => {
+    if (stopped) return
+    const active = document.activeElement
+    if (opener.isConnected) {
+      // Someone moved focus on to another control: nothing left to protect.
+      if (active && active !== body && active !== opener) stop()
+      return
+    }
+    if (active && active !== body && active.isConnected) {
+      stop()
+      return
+    }
+    if (focusNearRememberedPosition(memory)) {
+      stop()
+      return
+    }
+    if (Date.now() >= deadline) {
+      stop()
+      focusByIndex(memory, panel)
+    }
+  }
+
+  const observer = new MutationObserver(attempt)
+  observer.observe(body, { childList: true, subtree: true })
+  const poll = setInterval(attempt, 100)
+  requestAnimationFrame(attempt)
+}
+
+/**
+ * Return focus to the opener. When the opener is already gone, put focus where
+ * it was rather than dumping it on `<body>`.
  */
 function restoreFocus(memory: FocusMemory | null, panel: HTMLElement | null) {
   if (!memory) return
-  const { element, index } = memory
+  const { element } = memory
   if (element.isConnected) {
     element.focus()
-    if (document.activeElement === element) return
+    if (document.activeElement === element) {
+      watchOpenerRemoval(memory, panel)
+      return
+    }
+    focusByIndex(memory, panel)
+    return
   }
-  const survivors = focusableWithin(document).filter((candidate) => !panel?.contains(candidate))
-  if (survivors.length === 0) return
-  const start = Math.max(0, Math.min(index, survivors.length - 1))
-  for (let offset = 0; offset < survivors.length; offset += 1) {
-    const candidate = survivors[(start + offset) % survivors.length]
-    candidate.focus()
-    if (document.activeElement === candidate) return
-  }
+  watchOpenerRemoval(memory, panel)
 }
 
 export interface ModalBehaviorOptions {

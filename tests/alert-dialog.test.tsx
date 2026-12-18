@@ -98,7 +98,7 @@ function DeleteConfirmation() {
       <ul data-testid="rows">
         {rows.map((row) => (
           <li key={row}>
-            <span>{row}</span>
+            <span>{row}</span>{' '}
             <button type="button" aria-label={`Delete ${row}`} onClick={() => setDeleting(row)}>
               trash
             </button>
@@ -130,6 +130,64 @@ function DeleteConfirmation() {
         </AlertDialogFooter>
       </AlertDialog>
       <output data-testid="confirmed">{confirmed.join(',')}</output>
+    </div>
+  )
+}
+
+/**
+ * Mirrors the real delete flow: confirming closes the dialog, the list then
+ * re-fetches (so the rows disappear for a beat) and comes back with the row
+ * gone — the opener is already detached by the time focus would return to it.
+ */
+function AsyncDeleteConfirmation() {
+  const [rows, setRows] = useState(['Coffee', 'Bus fare'])
+  const [loading, setLoading] = useState(false)
+  const [deleting, setDeleting] = useState<string | null>(null)
+
+  return (
+    <div>
+      <button type="button">Add expense</button>
+      <div data-testid="list-region">
+        {loading ? (
+          <p>Loading expenses…</p>
+        ) : (
+          <ul data-testid="rows">
+            {rows.map((row) => (
+              <li key={row}>
+                <span>{row}</span>{' '}
+                <button type="button" aria-label={`Delete ${row}`} onClick={() => setDeleting(row)}>
+                  trash
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <AlertDialog open={Boolean(deleting)} onOpenChange={(open) => !open && setDeleting(null)}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Delete this expense?</AlertDialogTitle>
+          <AlertDialogDescription>{`"${deleting}" will be removed permanently.`}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <Button variant="outline" onClick={() => setDeleting(null)}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={() => {
+              const row = deleting
+              setDeleting(null)
+              setLoading(true)
+              setTimeout(() => {
+                setRows((current) => current.filter((item) => item !== row))
+                setLoading(false)
+              }, 19)
+            }}
+          >
+            Delete
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialog>
     </div>
   )
 }
@@ -195,8 +253,32 @@ describe('alert dialog modal behaviour', () => {
 
     expect(document.querySelector('[data-testid="confirmed"]')?.textContent).toBe('Coffee')
     expect(document.querySelectorAll('[data-testid="rows"] li')).toHaveLength(1)
+    await waitFor(() => document.activeElement !== document.body, 'focus to be moved off <body>')
     expect(document.activeElement).not.toBe(document.body)
     expect(document.activeElement?.tagName).toBe('BUTTON')
+    // the control next to where the row was, not a toolbar control far above it
+    expect(document.querySelector('[data-testid="rows"]')?.contains(document.activeElement)).toBe(true)
+  })
+
+  test('focus does not fall to <body> when the row is removed after the dialog closed', async () => {
+    await mount(<AsyncDeleteConfirmation />)
+    const trash = document.querySelector<HTMLButtonElement>('button[aria-label="Delete Coffee"]')!
+    trash.focus()
+    await click(trash)
+    await waitFor(() => panel() !== null, 'the delete confirmation to open')
+
+    await click(buttonByText('Delete'))
+    await waitFor(() => panel() === null, 'the delete confirmation to close')
+
+    // the re-fetch: rows vanish for a beat, then come back without the row
+    await waitFor(() => document.querySelectorAll('[data-testid="rows"] li').length === 1, 'the list to refill')
+    await waitFor(() => document.activeElement !== document.body, 'focus to be moved off <body>')
+
+    expect(document.querySelectorAll('[data-testid="rows"] li')).toHaveLength(1)
+    expect(trash.isConnected).toBe(false)
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement?.tagName).toBe('BUTTON')
+    expect(document.querySelector('[data-testid="rows"]')?.contains(document.activeElement)).toBe(true)
   })
 
   test('Cancel is the default focus, never the destructive confirm', async () => {
