@@ -92,15 +92,19 @@ export function ExpenseDialog({ open, onOpenChange, categories, expense, onSaved
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92vh] max-w-lg overflow-y-auto p-5 sm:p-6">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-lg flex-col gap-0 overflow-hidden p-0 sm:max-h-[calc(100dvh-2rem)]">
+        <DialogHeader className="shrink-0 gap-1 border-b px-5 py-4 pr-14 text-left sm:px-6">
           <DialogTitle>{expense ? 'Edit expense' : 'Add expense'}</DialogTitle>
           <DialogDescription>
             {expense ? 'Update the details and save your changes.' : 'Log what you spent and where it went.'}
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="grid gap-4">
+        <form
+          id="expense-form"
+          onSubmit={handleSubmit}
+          className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-5 py-4 sm:px-6"
+        >
           <div className="grid gap-2">
             <Label htmlFor="amount">Amount</Label>
             <div className="relative">
@@ -109,6 +113,7 @@ export function ExpenseDialog({ open, onOpenChange, categories, expense, onSaved
               </span>
               <Input
                 id="amount"
+                data-autofocus
                 inputMode="decimal"
                 type="number"
                 step="0.01"
@@ -142,6 +147,7 @@ export function ExpenseDialog({ open, onOpenChange, categories, expense, onSaved
                   <button
                     key={category.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setCategoryId(category.id)}
                     className={cn(
                       'flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-sm transition-colors',
@@ -178,23 +184,32 @@ export function ExpenseDialog({ open, onOpenChange, categories, expense, onSaved
               rows={2}
             />
           </div>
-
-          {error && (
-            <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
-              {error}
-            </p>
-          )}
-
-          <DialogFooter className="mt-1 flex-row justify-end">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-              {expense ? 'Save changes' : 'Add expense'}
-            </Button>
-          </DialogFooter>
         </form>
+
+        {error && (
+          <p
+            className="shrink-0 border-t bg-destructive/10 px-5 py-2 text-sm text-destructive sm:px-6"
+            role="alert"
+          >
+            {error}
+          </p>
+        )}
+
+        <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-background px-5 py-3 sm:px-6">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            disabled={saving}
+            className="h-11 flex-1 sm:flex-none"
+          >
+            Cancel
+          </Button>
+          <Button type="submit" form="expense-form" disabled={saving} className="h-11 flex-1 sm:flex-none">
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+            {expense ? 'Save changes' : 'Add expense'}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )
